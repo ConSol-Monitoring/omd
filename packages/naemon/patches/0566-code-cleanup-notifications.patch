@@ -1,0 +1,284 @@
+From 2758272106ea1b41a77876192ec5f3006f497b8e Mon Sep 17 00:00:00 2001
+From: Sven Nierlein <Sven.Nierlein@consol.de>
+Date: Wed, 2 Dec 2026 13:27:44 +0100
+Subject: [PATCH] move notification macro setup into shared helpers
+
+host_notification() and service_notification() carried identical
+copies of the code that sets the notification author, comment, ack,
+type, number and id macros, and of the matching cleanup.
+
+Add grab_notification_macros_r() and clear_notification_macros_r() and
+use them from both. Besides removing the duplication, this lets NEB
+modules such as mod_gearman, which currently keep their own copy of
+this logic, call the core implementation instead.
+
+No functional change intended.
+---
+ src/naemon/notifications.c | 198 +++++++++++++------------------------
+ src/naemon/notifications.h |   2 +
+ 2 files changed, 72 insertions(+), 128 deletions(-)
+
+diff --git a/src/naemon/notifications.c b/src/naemon/notifications.c
+index 13b21e66..fd4a345c 100644
+--- a/src/naemon/notifications.c
++++ b/src/naemon/notifications.c
+@@ -62,6 +62,72 @@ static contact *find_contact_by_name_or_alias(const char *name)
+ 	return c;
+ }
+ 
++/* svc == NULL means a host notification */
++void grab_notification_macros_r(nagios_macros *mac, host *hst, service *svc, int type, const char *author, const char *data)
++{
++	contact *author_contact = NULL;
++	int is_ok = svc ? svc->current_state == STATE_OK : hst->current_state == STATE_UP;
++	int number = svc ? svc->current_notification_number : hst->current_notification_number;
++	const char *id = svc ? svc->current_notification_id : hst->current_notification_id;
++
++	if (author != NULL)
++		author_contact = find_contact_by_name_or_alias(author);
++
++	if (author)
++		mac->x[MACRO_NOTIFICATIONAUTHOR] = nm_strdup(author);
++	if (author_contact != NULL) {
++		mac->x[MACRO_NOTIFICATIONAUTHORNAME] = nm_strdup(author_contact->name);
++		mac->x[MACRO_NOTIFICATIONAUTHORALIAS] = nm_strdup(author_contact->alias);
++	}
++	if (data)
++		mac->x[MACRO_NOTIFICATIONCOMMENT] = nm_strdup(data);
++
++	if (type == NOTIFICATION_ACKNOWLEDGEMENT) {
++		if (author)
++			mac->x[svc ? MACRO_SERVICEACKAUTHOR : MACRO_HOSTACKAUTHOR] = nm_strdup(author);
++		if (data)
++			mac->x[svc ? MACRO_SERVICEACKCOMMENT : MACRO_HOSTACKCOMMENT] = nm_strdup(data);
++		if (author_contact != NULL) {
++			mac->x[svc ? MACRO_SERVICEACKAUTHORNAME : MACRO_HOSTACKAUTHORNAME] = nm_strdup(author_contact->name);
++			mac->x[svc ? MACRO_SERVICEACKAUTHORALIAS : MACRO_HOSTACKAUTHORALIAS] = nm_strdup(author_contact->alias);
++		}
++	}
++
++	if (type != NOTIFICATION_NORMAL)
++		mac->x[MACRO_NOTIFICATIONTYPE] = nm_strdup(notification_reason_name(type));
++	else
++		mac->x[MACRO_NOTIFICATIONTYPE] = nm_strdup(is_ok ? "RECOVERY" : "PROBLEM");
++
++	nm_asprintf(&mac->x[svc ? MACRO_SERVICENOTIFICATIONNUMBER : MACRO_HOSTNOTIFICATIONNUMBER], "%d", number);
++	/* the $NOTIFICATIONNUMBER$ macro is maintained for backward compatibility */
++	mac->x[MACRO_NOTIFICATIONNUMBER] = nm_strdup(mac->x[svc ? MACRO_SERVICENOTIFICATIONNUMBER : MACRO_HOSTNOTIFICATIONNUMBER]);
++	nm_asprintf(&mac->x[svc ? MACRO_SERVICENOTIFICATIONID : MACRO_HOSTNOTIFICATIONID], "%s", id);
++}
++
++void clear_notification_macros_r(nagios_macros *mac)
++{
++	nm_free(mac->x[MACRO_NOTIFICATIONNUMBER]);
++	nm_free(mac->x[MACRO_SERVICENOTIFICATIONNUMBER]);
++	nm_free(mac->x[MACRO_HOSTNOTIFICATIONNUMBER]);
++	nm_free(mac->x[MACRO_SERVICENOTIFICATIONID]);
++	nm_free(mac->x[MACRO_HOSTNOTIFICATIONID]);
++	nm_free(mac->x[MACRO_NOTIFICATIONCOMMENT]);
++	nm_free(mac->x[MACRO_NOTIFICATIONTYPE]);
++	nm_free(mac->x[MACRO_NOTIFICATIONAUTHOR]);
++	nm_free(mac->x[MACRO_NOTIFICATIONAUTHORNAME]);
++	nm_free(mac->x[MACRO_NOTIFICATIONAUTHORALIAS]);
++	nm_free(mac->x[MACRO_SERVICEACKAUTHOR]);
++	nm_free(mac->x[MACRO_SERVICEACKAUTHORNAME]);
++	nm_free(mac->x[MACRO_SERVICEACKAUTHORALIAS]);
++	nm_free(mac->x[MACRO_SERVICEACKCOMMENT]);
++	nm_free(mac->x[MACRO_HOSTACKAUTHOR]);
++	nm_free(mac->x[MACRO_HOSTACKAUTHORNAME]);
++	nm_free(mac->x[MACRO_HOSTACKAUTHORALIAS]);
++	nm_free(mac->x[MACRO_HOSTACKCOMMENT]);
++	/* this gets set in add_notification() */
++	nm_free(mac->x[MACRO_NOTIFICATIONRECIPIENTS]);
++}
++
+ const char *notification_reason_name(enum NotificationReason reason)
+ {
+ 	switch (reason) {
+@@ -346,7 +412,6 @@ int service_notification(service *svc, int type, char *not_author, char *not_dat
+ {
+ 	notification *notification_list = NULL;
+ 	notification *temp_notification = NULL;
+-	contact *temp_contact = NULL;
+ 	struct timeval start_time;
+ 	struct timeval end_time;
+ 	int escalated = FALSE;
+@@ -433,54 +498,7 @@ int service_notification(service *svc, int type, char *not_author, char *not_dat
+ 		/* grab the macro variables */
+ 		grab_service_macros_r(&mac, svc);
+ 
+-		/* if this notification has an author, attempt to lookup the associated contact */
+-		if (not_author != NULL) {
+-			temp_contact = find_contact_by_name_or_alias(not_author);
+-		}
+-
+-		/* get author and comment macros */
+-		if (not_author)
+-			mac.x[MACRO_NOTIFICATIONAUTHOR] = nm_strdup(not_author);
+-		if (temp_contact != NULL) {
+-			mac.x[MACRO_NOTIFICATIONAUTHORNAME] = nm_strdup(temp_contact->name);
+-			mac.x[MACRO_NOTIFICATIONAUTHORALIAS] = nm_strdup(temp_contact->alias);
+-		}
+-		if (not_data)
+-			mac.x[MACRO_NOTIFICATIONCOMMENT] = nm_strdup(not_data);
+-
+-		/* NOTE: these macros are deprecated and will likely disappear in Nagios 4.x */
+-		/* if this is an acknowledgement, get author and comment macros */
+-		if (type == NOTIFICATION_ACKNOWLEDGEMENT) {
+-			if (not_author)
+-				mac.x[MACRO_SERVICEACKAUTHOR] = nm_strdup(not_author);
+-
+-			if (not_data)
+-				mac.x[MACRO_SERVICEACKCOMMENT] = nm_strdup(not_data);
+-
+-			if (temp_contact != NULL) {
+-				mac.x[MACRO_SERVICEACKAUTHORNAME] = nm_strdup(temp_contact->name);
+-				mac.x[MACRO_SERVICEACKAUTHORALIAS] = nm_strdup(temp_contact->alias);
+-			}
+-		}
+-
+-		/* set the notification type macro */
+-		if (type != NOTIFICATION_NORMAL) {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup(notification_reason_name(type));
+-		} else if (svc->current_state == STATE_OK) {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup("RECOVERY");
+-		} else {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup("PROBLEM");
+-		}
+-
+-
+-		/* set the notification number macro */
+-		nm_asprintf(&mac.x[MACRO_SERVICENOTIFICATIONNUMBER], "%d", svc->current_notification_number);
+-
+-		/* the $NOTIFICATIONNUMBER$ macro is maintained for backward compatibility */
+-		mac.x[MACRO_NOTIFICATIONNUMBER] = nm_strdup(mac.x[MACRO_SERVICENOTIFICATIONNUMBER]);
+-
+-		/* set the notification id macro */
+-		nm_asprintf(&mac.x[MACRO_SERVICENOTIFICATIONID], "%s", svc->current_notification_id);
++		grab_notification_macros_r(&mac, svc->host_ptr, svc, type, not_author, not_data);
+ 
+ 		/* run the global service notification handler */
+ 		if(run_global_service_notification_handler(&mac, svc, type, not_author, not_data, options, escalated) == OK)
+@@ -503,21 +521,7 @@ int service_notification(service *svc, int type, char *not_author, char *not_dat
+ 		free_notification_list(notification_list);
+ 
+ 		/* clear out all macros we created */
+-		nm_free(mac.x[MACRO_NOTIFICATIONNUMBER]);
+-		nm_free(mac.x[MACRO_SERVICENOTIFICATIONNUMBER]);
+-		nm_free(mac.x[MACRO_SERVICENOTIFICATIONID]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONCOMMENT]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONTYPE]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHOR]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHORNAME]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHORALIAS]);
+-		nm_free(mac.x[MACRO_SERVICEACKAUTHORNAME]);
+-		nm_free(mac.x[MACRO_SERVICEACKAUTHORALIAS]);
+-		nm_free(mac.x[MACRO_SERVICEACKAUTHOR]);
+-		nm_free(mac.x[MACRO_SERVICEACKCOMMENT]);
+-
+-		/* this gets set in add_notification() */
+-		nm_free(mac.x[MACRO_NOTIFICATIONRECIPIENTS]);
++		clear_notification_macros_r(&mac);
+ 
+ 		/*
+ 		 * Clear all macros, or they will linger in memory
+@@ -1233,7 +1237,6 @@ int host_notification(host *hst, int type, char *not_author, char *not_data, int
+ {
+ 	notification *notification_list = NULL;
+ 	notification *temp_notification = NULL;
+-	contact *temp_contact = NULL;
+ 	struct timeval start_time;
+ 	struct timeval end_time;
+ 	int escalated = FALSE;
+@@ -1317,55 +1320,7 @@ int host_notification(host *hst, int type, char *not_author, char *not_data, int
+ 		/* grab the macro variables */
+ 		grab_host_macros_r(&mac, hst);
+ 
+-		/* if this notification has an author, attempt to lookup the associated contact */
+-		if (not_author != NULL) {
+-			temp_contact = find_contact_by_name_or_alias(not_author);
+-		}
+-
+-		/* get author and comment macros */
+-		if (not_author)
+-			mac.x[MACRO_NOTIFICATIONAUTHOR] = nm_strdup(not_author);
+-		if (temp_contact != NULL) {
+-			mac.x[MACRO_NOTIFICATIONAUTHORNAME] = nm_strdup(temp_contact->name);
+-			mac.x[MACRO_NOTIFICATIONAUTHORALIAS] = nm_strdup(temp_contact->alias);
+-		}
+-		if (not_data)
+-			mac.x[MACRO_NOTIFICATIONCOMMENT] = nm_strdup(not_data);
+-
+-		/* NOTE: these macros are deprecated and will likely disappear in Nagios 4.x */
+-		/* if this is an acknowledgement, get author and comment macros */
+-		if (type == NOTIFICATION_ACKNOWLEDGEMENT) {
+-
+-			if (not_author)
+-				mac.x[MACRO_HOSTACKAUTHOR] = nm_strdup(not_author);
+-
+-			if (not_data)
+-				mac.x[MACRO_HOSTACKCOMMENT] = nm_strdup(not_data);
+-
+-			if (temp_contact != NULL) {
+-				mac.x[MACRO_HOSTACKAUTHORNAME] = nm_strdup(temp_contact->name);
+-				mac.x[MACRO_HOSTACKAUTHORALIAS] = nm_strdup(temp_contact->alias);
+-			}
+-		}
+-
+-		/* set the notification type macro */
+-		if (type != NOTIFICATION_NORMAL) {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup(notification_reason_name(type));
+-		} else if (hst->current_state == STATE_UP) {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup("RECOVERY");
+-		} else {
+-			mac.x[MACRO_NOTIFICATIONTYPE] = nm_strdup("PROBLEM");
+-		}
+-
+-
+-		/* set the notification number macro */
+-		nm_asprintf(&mac.x[MACRO_HOSTNOTIFICATIONNUMBER], "%d", hst->current_notification_number);
+-
+-		/* the $NOTIFICATIONNUMBER$ macro is maintained for backward compatibility */
+-		mac.x[MACRO_NOTIFICATIONNUMBER] = nm_strdup(mac.x[MACRO_HOSTNOTIFICATIONNUMBER]);
+-
+-		/* set the notification id macro */
+-		nm_asprintf(&mac.x[MACRO_HOSTNOTIFICATIONID], "%s", hst->current_notification_id);
++		grab_notification_macros_r(&mac, hst, NULL, type, not_author, not_data);
+ 
+ 		/* run the global service notification handler */
+ 		if(run_global_host_notification_handler(&mac, hst, type, not_author, not_data, options, escalated) == OK)
+@@ -1388,20 +1343,7 @@ int host_notification(host *hst, int type, char *not_author, char *not_data, int
+ 		free_notification_list(notification_list);
+ 
+ 		/* clear out all macros we created */
+-		nm_free(mac.x[MACRO_HOSTNOTIFICATIONID]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONNUMBER]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONCOMMENT]);
+-		nm_free(mac.x[MACRO_HOSTNOTIFICATIONNUMBER]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONTYPE]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHOR]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHORNAME]);
+-		nm_free(mac.x[MACRO_NOTIFICATIONAUTHORALIAS]);
+-		nm_free(mac.x[MACRO_HOSTACKAUTHORNAME]);
+-		nm_free(mac.x[MACRO_HOSTACKAUTHORALIAS]);
+-		nm_free(mac.x[MACRO_HOSTACKAUTHOR]);
+-		nm_free(mac.x[MACRO_HOSTACKCOMMENT]);
+-		/* this gets set in add_notification() */
+-		nm_free(mac.x[MACRO_NOTIFICATIONRECIPIENTS]);
++		clear_notification_macros_r(&mac);
+ 
+ 		/*
+ 		 * Clear all macros, or they will linger in memory
+diff --git a/src/naemon/notifications.h b/src/naemon/notifications.h
+index 29ea5c4a..f6b5dc1d 100644
+--- a/src/naemon/notifications.h
++++ b/src/naemon/notifications.h
+@@ -84,6 +84,8 @@ typedef struct notify_list {
+ } notification;
+ 
+ const char *notification_reason_name(enum NotificationReason reason_type);
++void grab_notification_macros_r(nagios_macros *mac, host *hst, service *svc, int type, const char *author, const char *data);
++void clear_notification_macros_r(nagios_macros *mac);
+ int check_service_notification_viability(service *, int, int);			/* checks viability of notifying all contacts about a service */
+ int is_valid_escalation_for_service_notification(service *, serviceescalation *, int);	/* checks if an escalation entry is valid for a particular service notification */
+ int should_service_notification_be_escalated(service *);			/* checks if a service notification should be escalated */

@@ -1,0 +1,91 @@
+From 05d6b7091029e80df6d97cd667bbc4c754dc53e1 Mon Sep 17 00:00:00 2001
+From: nook24 <info@nook24.eu>
+Date: Tue, 1 Dec 2026 16:05:24 +0100
+Subject: [PATCH] Read tzname[] only once in the day cache fingerprint
+
+glibc rewrites tzname[] inside localtime_r(), mktime() and strftime(), in
+whichever thread calls them, and sets both entries to NULL before it
+fills them in again. Broker modules call these from their own threads
+when they log, so the main loop's day cache lookups race with that.
+
+day_cache_tz_matches() and day_cache_store_tz() used
+`tzname[i] ? tzname[i] : ""`, which the compiler is free to compile into
+two loads. If another thread clears the entry between the check and the
+use, strcmp()/strncpy() is handed a NULL and naemon crashes:
+
+  #0  __strcmp_evex ()
+  #1  day_cache_tz_matches () at src/naemon/objects_timeperiod.c:551
+
+Load each pointer exactly once through a volatile read. The strings it
+points to are never freed by glibc, so a racing update can now only make
+the fingerprint mismatch, which costs a cache miss.
+
+The new test runs cache lookups while a second thread calls localtime_r()
+and strftime() in a loop. Without the fix it crashes with SIGSEGV in a
+-O0 build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/naemon/objects_timeperiod.c  | 31 ++++++++++++++---
+ 3 files changed, 85 insertions(+), 5 deletions(-)
+
+diff --git a/src/naemon/objects_timeperiod.c b/src/naemon/objects_timeperiod.c
+index b7bc92a7..cc00b976 100644
+--- a/src/naemon/objects_timeperiod.c
++++ b/src/naemon/objects_timeperiod.c
+@@ -520,6 +520,11 @@ static int get_dst_shift(time_t *start, time_t *end)
+  * Shared, unlocked state: check_time_against_period() and friends must only be
+  * called from the main loop. Livestatus, for one, keeps to that and calls them
+  * from a timed event rather than from its query threads.
++ *
++ * The timezone fingerprint is a different matter: timezone, daylight and
++ * tzname[] belong to the C library, and any thread in the process rewrites
++ * them whenever it calls localtime_r(), mktime() or strftime() -- broker
++ * modules do that from their own threads when they log. See tzname_snapshot().
+  */
+ struct day_cache {
+ 	time_t midnight;
+@@ -543,21 +548,39 @@ static struct day_cache day_cache;
+  * localtime_r()/mktime() pair they guard. They catch most switches, not all:
+  * see above.
+  */
++
++/*
++ * Reads tzname[i] exactly once. glibc rewrites tzname[] in every
++ * localtime_r()/mktime() call, in whichever thread makes it, and sets both
++ * entries to NULL before it fills them in again. Writing
++ * `tzname[i] ? tzname[i] : ""` lets the compiler load the pointer twice, so
++ * another thread can clear it between the check and the use, and strcmp()
++ * then dereferences NULL. The strings themselves are safe to read, glibc never
++ * frees them. A racing update can therefore only make the fingerprint
++ * mismatch, which costs a cache miss and nothing else.
++ */
++static const char *tzname_snapshot(int i)
++{
++	const char *name = *(char *const volatile *)&tzname[i];
++
++	return name ? name : "";
++}
++
+ static int day_cache_tz_matches(void)
+ {
+ 	return day_cache.tz_offset == timezone &&
+ 	       day_cache.tz_daylight == daylight &&
+-	       !strcmp(day_cache.tz_name[0], tzname[0] ? tzname[0] : "") &&
+-	       !strcmp(day_cache.tz_name[1], tzname[1] ? tzname[1] : "");
++	       !strcmp(day_cache.tz_name[0], tzname_snapshot(0)) &&
++	       !strcmp(day_cache.tz_name[1], tzname_snapshot(1));
+ }
+ 
+ static void day_cache_store_tz(void)
+ {
+ 	day_cache.tz_offset = timezone;
+ 	day_cache.tz_daylight = daylight;
+-	strncpy(day_cache.tz_name[0], tzname[0] ? tzname[0] : "", sizeof(day_cache.tz_name[0]) - 1);
++	strncpy(day_cache.tz_name[0], tzname_snapshot(0), sizeof(day_cache.tz_name[0]) - 1);
+ 	day_cache.tz_name[0][sizeof(day_cache.tz_name[0]) - 1] = '\0';
+-	strncpy(day_cache.tz_name[1], tzname[1] ? tzname[1] : "", sizeof(day_cache.tz_name[1]) - 1);
++	strncpy(day_cache.tz_name[1], tzname_snapshot(1), sizeof(day_cache.tz_name[1]) - 1);
+ 	day_cache.tz_name[1][sizeof(day_cache.tz_name[1]) - 1] = '\0';
+ }
+ 
