@@ -1,0 +1,24 @@
+From 75a0cb882d1e14dbad0ce8b4c84da9cb5507c9fe Mon Sep 17 00:00:00 2001
+From: Sven Nierlein <Sven.Nierlein@consol.de>
+Date: Fri, 20 Nov 2026 19:12:56 +0100
+Subject: [PATCH] Fix missing return in parseStatsAndOrLine error path
+
+A bare StatsOr:/StatsAnd: line (no value) hit the missing-value error
+but fell through to atoi() on a null value. Add the return that
+parseAndOrLine already has.
+---
+ src/Query.cc | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/Query.cc b/src/Query.cc
+index 03da859..95e5c48 100644
+--- a/src/Query.cc
++++ b/src/Query.cc
+@@ -319,6 +319,7 @@ void Query::parseStatsAndOrLine(char *line, int andor)
+     if (!value) {
+         _output->setError(RESPONSE_CODE_INVALID_HEADER, "Missing value for Stats%s: need non-zero integer number",
+                 andor == ANDOR_OR ? "Or" : "And");
++        return;
+     }
+ 
+     int number = atoi(value);

@@ -15,10 +15,10 @@ CFLAGS += -fsigned-char
 
 build:
 	tar xfJ naemon-livestatus-$(VERSION).tar.xz
-	#set -e ; for p in patches/*.patch ; do \
-	#    echo "applying $$p..." ; \
-	#    ( cd $(DIR) ; patch -p1 -b ) < $$p ; \
-	#done
+	set -e ; for p in patches/*.patch ; do \
+	    echo "applying $$p..." ; \
+	    ( cd $(DIR) ; patch -p1 -b ) < $$p ; \
+	done
 	touch $(DIR)/.naemon.official
 	cd $(DIR); \
 		autoreconf -s; \

@@ -1,0 +1,42 @@
+From 6faa8d620f5e3467cc4d94bdb2a17ba456fa0aca Mon Sep 17 00:00:00 2001
+From: Sven Nierlein <Sven.Nierlein@consol.de>
+Date: Tue, 1 Dec 2026 12:15:25 +0100
+Subject: [PATCH] Log unsupported list operators once per filter
+
+A single services query could log the same diagnostic for every row. Emit it at filter creation and use the correct operator name for negated filters.
+---
+ src/ListColumnFilter.cc | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/src/ListColumnFilter.cc b/src/ListColumnFilter.cc
+index 97d79a4..003141c 100644
+--- a/src/ListColumnFilter.cc
++++ b/src/ListColumnFilter.cc
+@@ -15,6 +15,12 @@ ListColumnFilter::ListColumnFilter(ListColumn *column, int opid, char *value)
+     , _empty_ref(!value[0])
+ {
+     _ref_member = _column->getNagiosObject(value);
++    if (_opid == OP_EQUAL || _opid == -OP_EQUAL) {
++        if (!_empty_ref)
++            logger(LG_INFO, "Sorry, equality for lists implemented only for emptyness");
++    } else if (_opid != OP_LESS && _opid != -OP_LESS) {
++        logger(LG_INFO, "Sorry, Operator %s for lists not implemented.", op_names_plus_8[8 + _opid]);
++    }
+ }
+ 
+ bool ListColumnFilter::accepts(void *data)
+@@ -30,13 +36,9 @@ bool ListColumnFilter::accepts(void *data)
+             return !is_member;
+         case OP_EQUAL:
+         case -OP_EQUAL:
+-            if (_empty_ref)
+-                return _column->isEmpty(data) == (_opid == OP_EQUAL);
+-            logger(LG_INFO, "Sorry, equality for lists implemented only for emptyness");
+-            return false;
++            return _empty_ref && (_column->isEmpty(data) == (_opid == OP_EQUAL));
+ 
+         default:
+-            logger(LG_INFO, "Sorry, Operator %s for lists not implemented.", op_names_plus_8[_opid]);
+             return true;
+     }
+ }
