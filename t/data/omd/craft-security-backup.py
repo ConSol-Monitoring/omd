@@ -11,6 +11,7 @@ KIND is one of: char, fifo, symlink, skel-symlink.
 - symlink:     symlink at SITE/local/evil-link -> TARGET
 - skel-symlink: SITE/.backup_meta/skel -> TARGET
 - traversal:   SITE/../evil-traversal
+- setuid:      SITE/evil-suid and SITE/evil-sgid with setuid/setgid bits
 """
 
 import io
@@ -56,6 +57,16 @@ def main():
             payload = b"path traversal\n"
             info.size = len(payload)
             tout.addfile(info, io.BytesIO(payload))
+            return
+        elif kind == "setuid":
+            payload = b"#!/bin/sh\nexit 0\n"
+            for path, mode in ((site + "/evil-suid", 0o4755),
+                               (site + "/evil-sgid", 0o2755)):
+                info = tarfile.TarInfo(path)
+                info.type = tarfile.REGTYPE
+                info.mode = mode
+                info.size = len(payload)
+                tout.addfile(info, io.BytesIO(payload))
             return
         else:
             raise SystemExit("unknown kind: " + kind)

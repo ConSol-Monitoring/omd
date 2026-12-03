@@ -717,6 +717,32 @@ sub failed_restore {
 }
 
 ##################################################
+# VULN-15 / Setuid and setgid bits in restored archives
+#
+# The tar filter clears these bits, but restore intentionally reapplies the
+# archived permissions.  A crafted root restore must not create root-owned
+# setuid/setgid files in the staging directory before chown runs.
+##################################################
+{
+    my $base = "/tmp/vuln15_base_$$.tar.gz";
+    my $bad = "/tmp/vuln15_setuid_$$.tar.gz";
+    my $helper = "$FindBin::Bin/data/omd/restore-mode-check.py";
+
+    ok(make_security_backup($site, $base), "VULN-15: created base backup");
+    ok(inject_malicious_file_to_backup($base, $bad, "setuid"),
+       "VULN-15: crafted archive with setuid/setgid files");
+
+    my $out = `/usr/bin/python3 $helper $bad $site 2>&1`;
+    my $rc = $? >> 8;
+
+    ok($rc == 0, "VULN-15: staging extraction succeeds");
+    like($out, qr/evil-suid=0o755/, "VULN-15: setuid bit is stripped");
+    like($out, qr/evil-sgid=0o755/, "VULN-15: setgid bit is stripped");
+
+    unlink($base, $bad);
+}
+
+##################################################
 # HTTP-level tests (VULN-6, VULN-7)
 # Set OMD_SKIP_HTTP_TESTS=1 to skip these
 ##################################################

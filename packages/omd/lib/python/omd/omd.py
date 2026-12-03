@@ -4595,6 +4595,14 @@ def extract_backup_file(tar, tarinfo, sitedir, linkroot=None, oldroot=None):
 
     targetpath = validate_backup_file(tarinfo, sitedir, linkroot, oldroot)
 
+    # A backup must not be able to install root-owned setuid/setgid files.
+    # Strip these bits before extraction as well as before restoring the
+    # archived mode; this also protects Python versions without tar filters.
+    safe_mode = None
+    if tarinfo.mode is not None:
+        safe_mode = (tarinfo.mode & 0o7777) & ~(stat.S_ISUID | stat.S_ISGID)
+        tarinfo.mode = safe_mode
+
     # workaround https://bugs.python.org/issue40049
     if tarinfo.issym() and os.path.lexists(targetpath):
         os.unlink(targetpath)
@@ -4607,9 +4615,9 @@ def extract_backup_file(tar, tarinfo, sitedir, linkroot=None, oldroot=None):
 
     # The tar filter clears group/other write bits.  Restore the archived
     # permissions after extraction; symlink modes are irrelevant.
-    if not tarinfo.issym() and not tarinfo.islnk() and tarinfo.mode is not None:
+    if not tarinfo.issym() and not tarinfo.islnk() and safe_mode is not None:
         try:
-            os.chmod(targetpath, tarinfo.mode & 0o7777)
+            os.chmod(targetpath, safe_mode)
         except OSError as e:
             bail_out(tty_error + ": Cannot restore permissions of %s: %s" % (tarinfo.name, e))
 
