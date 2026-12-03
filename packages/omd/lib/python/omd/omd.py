@@ -28,6 +28,7 @@ import os
 import sys
 import abc
 import argparse
+import atexit
 import grp
 import pwd
 import re
@@ -130,6 +131,7 @@ set_colors()
 
 g_stdout_log = None
 g_stderr_log = None
+g_logging_atexit_registered = False
 
 
 #   .--Logging-------------------------------------------------------------.
@@ -182,9 +184,15 @@ class Log(object):
         self.orig.flush()
 
 def start_logging(logfile):
-    global g_stdout_log, g_stderr_log
+    global g_stdout_log, g_stderr_log, g_logging_atexit_registered
     g_stdout_log = Log(1, logfile)
     g_stderr_log = Log(2, logfile)
+    if not g_logging_atexit_registered:
+        # Every start_logging() should normally have a matching
+        # stop_logging().  This fallback also handles SystemExit and
+        # exceptions in paths which do not reach the normal cleanup.
+        atexit.register(stop_logging)
+        g_logging_atexit_registered = True
 
 def stop_logging():
     global g_stdout_log, g_stderr_log
