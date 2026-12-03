@@ -794,11 +794,16 @@ SKIP: {
 
     ##################################################
     # VULN-7 / Legitimate redirect still works
+    #
+    # HTTP first redirects to the HTTPS vhost, which then performs the
+    # Thruk redirect to /<site>/omd/.  Test that second redirect directly;
+    # otherwise the assertion only sees the HTTP -> HTTPS hop and can never
+    # match /<site>/omd/.
     ##################################################
     {
-        my $t = { cmd => "$curl_bin -sk http://127.0.0.1/$site/ -I 2>&1", exit => undef, errlike => undef };
-        TestUtils::test_command($t);
-        my $hdrs = $t->{'test_cmd'}->stdout() // "";
+        my $t = { cmd => "$curl_bin -sk -H 'X-Forwarded-Host: 127.0.0.1' https://127.0.0.1/$site/ -I 2>&1", exit => undef, errlike => undef };
+        my ($legit_ret, $legit_rc, $legit_stdout, $legit_stderr) = TestUtils::test_command($t);
+        my $hdrs = $legit_stdout // "";
         ok($hdrs =~ m{Location:.*/$site/omd/}i, "VULN-7: legitimate redirect to /$site/omd/ still works");
     }
 
