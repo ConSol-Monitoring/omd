@@ -723,6 +723,14 @@ sub failed_restore {
 SKIP: {
     skip("HTTP tests skipped (OMD_SKIP_HTTP_TESTS is set)", 22) if $ENV{OMD_SKIP_HTTP_TESTS};
 
+    # The site may be configured for HTTP-only (APACHE_MODE own) or HTTPS
+    # (APACHE_MODE ssl).  Do not assume a scheme; use the configured mode.
+    my $apache_mode = `$omd_bin config $site show APACHE_MODE 2>/dev/null`;
+    chomp($apache_mode);
+    skip("site has no webserver (APACHE_MODE is none)", 22) if $apache_mode eq 'none';
+    my $scheme = $apache_mode eq 'ssl' ? 'https' : 'http';
+    my $base_url = "$scheme://127.0.0.1/$site";
+
     TestUtils::test_command({ cmd => "$omd_bin start $site", exit => undef, errlike => undef });
     sleep(2);
 
@@ -742,7 +750,7 @@ SKIP: {
         );
 
         for my $origin (@evil_origins) {
-            my $t = { cmd => "$curl_bin -sk -H 'Origin: $origin' https://127.0.0.1/$site/thruk/ -I 2>&1", exit => undef, errlike => undef };
+            my $t = { cmd => "$curl_bin -sk -H 'Origin: $origin' $base_url/thruk/ -I 2>&1", exit => undef, errlike => undef };
             TestUtils::test_command($t);
             my $hdrs = $t->{'test_cmd'}->stdout() // "";
 
@@ -758,7 +766,7 @@ SKIP: {
     # VULN-6 / CORS preflight (OPTIONS request)
     ##################################################
     {
-        my $t = { cmd => "$curl_bin -sk -X OPTIONS -H 'Origin: https://evil.attacker.example.com' -H 'Access-Control-Request-Method: GET' https://127.0.0.1/$site/thruk/r/hosts -I 2>&1", exit => undef, errlike => undef };
+        my $t = { cmd => "$curl_bin -sk -X OPTIONS -H 'Origin: https://evil.attacker.example.com' -H 'Access-Control-Request-Method: GET' $base_url/thruk/r/hosts -I 2>&1", exit => undef, errlike => undef };
         TestUtils::test_command($t);
         my $hdrs = $t->{'test_cmd'}->stdout() // "";
         my $reflected = ($hdrs =~ /Access-Control-Allow-Origin:\s*https:\/\/evil\.attacker\.example\.com/i) ? 1 : 0;
@@ -776,7 +784,7 @@ SKIP: {
         );
 
         for my $host (@evil_hosts) {
-            my $t = { cmd => "$curl_bin -sk -H 'X-Forwarded-Host: $host' http://127.0.0.1/$site/ -I 2>&1", exit => undef, errlike => undef };
+            my $t = { cmd => "$curl_bin -sk -H 'X-Forwarded-Host: $host' $base_url/ -I 2>&1", exit => undef, errlike => undef };
             TestUtils::test_command($t);
             my $hdrs = $t->{'test_cmd'}->stdout() // "";
 
@@ -795,13 +803,11 @@ SKIP: {
     ##################################################
     # VULN-7 / Legitimate redirect still works
     #
-    # HTTP first redirects to the HTTPS vhost, which then performs the
-    # Thruk redirect to /<site>/omd/.  Test that second redirect directly;
-    # otherwise the assertion only sees the HTTP -> HTTPS hop and can never
-    # match /<site>/omd/.
+    # The configured webserver mode determines whether the redirect is
+    # reached directly over HTTP or after the HTTP -> HTTPS hop.
     ##################################################
     {
-        my $t = { cmd => "$curl_bin -sk -H 'X-Forwarded-Host: 127.0.0.1' https://127.0.0.1/$site/ -I 2>&1", exit => undef, errlike => undef };
+        my $t = { cmd => "$curl_bin -sk -H 'X-Forwarded-Host: 127.0.0.1' $base_url/ -I 2>&1", exit => undef, errlike => undef };
         my ($legit_ret, $legit_rc, $legit_stdout, $legit_stderr) = TestUtils::test_command($t);
         my $hdrs = $legit_stdout // "";
         ok($hdrs =~ m{Location:.*/$site/omd/}i, "VULN-7: legitimate redirect to /$site/omd/ still works");
