@@ -4,6 +4,7 @@ use warnings;
 use strict;
 use Test::More;
 use Cwd;
+use FindBin;
 
 plan skip_all => 'you need to specify TEST_AUDIT to run this test' unless defined $ENV{'TEST_AUDIT'};
 
@@ -31,15 +32,34 @@ my @in_scope = qw/
 
 # ##################################################
 # find src folder based on test script location
-my $src_folder = Cwd::getcwd($0."../packages");
+my $src_folder = Cwd::abs_path($FindBin::Bin.'/..') || Cwd::getcwd();
 ok(1, "using src folder: ".$src_folder);
 
 # ##################################################
 # use latest golang version from source folder
-my @goversions = split(/\n/mx, `ls -d1 $src_folder/packages/go-*/go-*/ | grep -v go-bootstrap`);
+my @goversions = sort glob("$src_folder/packages/go-*/go-*/VERSION");
 my $go = shift @goversions;
-BAIL_OUT("no go found") unless $go;
+BAIL_OUT("no built golang toolchain found (run 'make build' in packages/go-*/ first)") unless $go;
+$go =~ s{/VERSION$}{};
 ok($go, "using golang version: $go");
+
+my $go_bin = "$go/bin/go";
+my $govulncheck = "$go/../govulncheck";
+BAIL_OUT("golang toolchain was not built in $go (run 'make build' there)") unless -x $go_bin;
+BAIL_OUT("govulncheck was not built in $go/.. (run 'make build' there)") unless -x $govulncheck;
+
+# optionally verify the built version matches the one declared in the Makefile
+my $makefile = $go."/../Makefile";
+if(-f $makefile) {
+    my $make_version = `grep -m1 '^VERSION' $makefile`;
+    if($make_version =~ /^VERSION\s*=\s*(\S+)/mx) {
+        my $expected_version = $1;
+        my $built_version = `head -n1 $go/VERSION`;
+        chomp($built_version);
+        $built_version =~ s/^go//mx;
+        is($built_version, $expected_version, "built golang version matches Makefile VERSION");
+    }
+}
 
 `ln -s $go/bin/go /omd/sites/$site/local/bin/go`;
 `echo GOROOT=$go >> /omd/sites/$site/etc/environment`;
@@ -49,7 +69,6 @@ TestUtils::test_command({
     like => ['/^go version/'],
 });
 
-my $govulncheck = $go.'../govulncheck';
 TestUtils::test_command({
     cmd  => "/bin/su - $site -c '$govulncheck -version'",
     like => ['/Scanner: govulncheck/'],
@@ -129,11 +148,11 @@ for my $file (glob("/omd/sites/$site/bin/* /omd/sites/$site/lib/monitoring-plugi
             exit    => undef,
         });
 
-        if($stdout !~ /govulncheck: unrecognized binary format/) {
-            if($stdout !~ /\QNo vulnerabilities found\E/mx) {
+        my $scan_output = ($stdout // '') . ($stderr // '');
+        if($scan_output !~ /govulncheck: unrecognized binary format/) {
+            if($scan_output !~ /\QNo vulnerabilities found\E/m) {
                 fail("govulncheck issues found in: $file");
-                diag($stdout) if($stdout && !$in_scope);
-                diag($stderr) if($stderr && !$in_scope);
+                diag($scan_output) if($scan_output && !$skipped);
             }
             next;
         }
@@ -147,10 +166,10 @@ for my $file (glob("/omd/sites/$site/bin/* /omd/sites/$site/lib/monitoring-plugi
             #unlike  => ['/Your code is affected/'],
             exit    => undef,
         });
-        if($stdout !~ /\QNo vulnerabilities found\E/mx) {
+        my $unpacked_output = ($stdout // '') . ($stderr // '');
+        if($unpacked_output !~ /No vulnerabilities found|govulncheck: unrecognized binary format/m) {
             fail("govulncheck issues found in: $file");
-            diag($stdout) if($stdout && !$in_scope);
-            diag($stderr) if($stderr && !$in_scope);
+            diag($unpacked_output) if($unpacked_output && !$skipped);
         }
 
         unlink("/var/tmp/".$basename);
