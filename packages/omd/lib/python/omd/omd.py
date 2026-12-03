@@ -4515,6 +4515,7 @@ def prepare_backup_member(tarinfo, sitename):
     # Tar archives use the archived site name as their top-level directory.
     # Strip it and map the special update metadata paths before validating or
     # extracting the member.
+    sitename_must_be_valid(sitename, reuse=True)
     if tarinfo.name.split("/", 1)[0] != sitename:
         bail_out(tty_error + ": Unexpected site path in backup: %s" % tarinfo.name)
 
