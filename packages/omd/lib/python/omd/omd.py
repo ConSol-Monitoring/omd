@@ -695,7 +695,7 @@ def create_version_symlink(sitename, version):
     linkname = site_dir(sitename) + "/version"
     if os.path.lexists(linkname):
         os.remove(linkname)
-    os.symlink("../../versions/%s" % OMD_VERSION, linkname)
+    os.symlink("../../versions/%s" % version, linkname)
 
 
 def calculate_admin_password(options):
@@ -765,6 +765,26 @@ def delete_directory_contents(d):
     if os.path.islink(d):
         sys.stderr.write("WARNING: %s is a symlink — refusing to clean its contents as root.\n" % d)
         return
+    if am_root():
+        # Anchor deletion to opened directories instead of following entry paths.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent_fd = os.open(os.path.dirname(d) or ".", flags)
+        try:
+            dir_fd = os.open(os.path.basename(d), flags, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        try:
+            for _, dirs, files, root_fd in os.fwalk(
+                    ".", topdown=False, follow_symlinks=False, dir_fd=dir_fd):
+                for name in files + dirs:
+                    mode = os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode
+                    if stat.S_ISDIR(mode):
+                        os.rmdir(name, dir_fd=root_fd)
+                    else:
+                        os.unlink(name, dir_fd=root_fd)
+        finally:
+            os.close(dir_fd)
+        return
     for f in os.listdir(d):
         delete_user_file(d + '/' + f)
 
@@ -798,19 +818,24 @@ def create_skeleton_file(skelbase, userbase, relpath, replacements):
         os.chmod(user_path, mode)
 
 
-def chown_tree_fd(dirpath, user, uid, gid):
+def chown_tree_fd(dirpath, user, uid, gid, parent_fd=None):
     try:
-        dir_fd = os.open(dirpath, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        name = os.path.basename(dirpath) if parent_fd is not None else dirpath
+        dir_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent_fd)
     except Exception as e:
         sys.stderr.write("Cannot chown %s to %s: %s\n" % (dirpath, user, e))
         return
     try:
         os.fchown(dir_fd, uid, gid)
-        for entry in os.scandir(dirpath):
-            if entry.is_dir(follow_symlinks=False):
-                chown_tree_fd(entry.path, user, uid, gid)
+        # List through the held descriptor and operate on single-component
+        # names only.  This avoids a fresh path lookup (and thus a symlink
+        # race) for every entry in the tree.
+        for name in os.listdir(dir_fd):
+            mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                chown_tree_fd(name, user, uid, gid, parent_fd=dir_fd)
             else:
-                os.lchown(entry.path, uid, gid)
+                os.chown(name, uid, gid, dir_fd=dir_fd, follow_symlinks=False)
     except Exception as e:
         sys.stderr.write("Cannot chown %s to %s: %s\n" % (dirpath, user, e))
         return
@@ -1806,12 +1831,13 @@ def unmount_tmpfs(sitename, output = True, kill = False):
     # If kill is True, then we do an fuser -k on the tmp
     # directory first.
     tmp = tmp_dir_real(sitename)
+    cleanup_dir = tmp_dir(sitename) if am_root() else tmp
     if not tmpfs_mounted(sitename):
         if os.path.exists(tmp):
             if output:
                 sys.stdout.write("Cleaning up temp filesystem...")
                 sys.stdout.flush()
-            delete_directory_contents(tmp)
+            delete_directory_contents(cleanup_dir)
             if output:
                 ok()
         return True
@@ -1823,7 +1849,7 @@ def unmount_tmpfs(sitename, output = True, kill = False):
         if 0 == os.system("umount '%s'" % tmp):
             if output:
                 ok()
-            delete_directory_contents(tmp)
+            delete_directory_contents(cleanup_dir)
             return True
 
         if kill:
