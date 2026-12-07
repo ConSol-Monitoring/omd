@@ -1,4 +1,4 @@
-#/bin/bash
+#!/bin/sh
 
 echo "test output coming..."
 echo "$0 $*"
