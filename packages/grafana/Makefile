@@ -91,6 +91,10 @@ install:
 skel:
 	sed -i -e 's|###APACHE_MODULE_DIR###|$(APACHE_MODULE_DIR)|g' \
 	       $(SKEL)/etc/apache/conf.d/grafana.conf
+	# Inject the websocket upgrade flag (empty on httpd < 2.4.47) into grafana's
+	# site-level ProxyPass so live/websocket connections reach the grafana binary.
+	sed -i -e 's|###WS_UPGRADE###|$(APACHE_WS_UPGRADE)|g' \
+	       $(SKEL)/etc/apache/conf.d/grafana.conf
 	mkdir -p $(SKEL)/var/grafana/plugins
 	for PLUGIN in $$(cd $(DESTDIR)$(OMD_ROOT)/share/grafana/plugins-available && ls -1); do \
 		ln -sfn ../../../share/grafana/plugins-available/$$PLUGIN $(SKEL)/var/grafana/plugins/$$PLUGIN; \

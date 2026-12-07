@@ -252,6 +252,7 @@ pack:
 
 	sed -i -e 's|###APACHE_MODULE_DIR###|$(APACHE_MODULE_DIR)|g' $(DESTDIR)$(OMD_ROOT)/lib/omd/hooks/*
 	sed -i -e 's|###APACHE_INCLUDEOPT###|$(APACHE_INCLUDEOPT)|g' $(DESTDIR)$(OMD_ROOT)/lib/omd/hooks/*
+	sed -i -e 's|###WS_UPGRADE###|$(APACHE_WS_UPGRADE)|g' $(DESTDIR)$(OMD_ROOT)/lib/omd/hooks/*
 
 	# Repair packages that install with silly modes (such as Nagios)
 	chmod -R o+Xr $(DESTDIR)$(OMD_ROOT)

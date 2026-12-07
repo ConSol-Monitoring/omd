@@ -78,7 +78,10 @@ EOF
     # the site apache is down and someone tries to access the page.
     # "disablereuse=On" prevents the apache from keeping the connection which leads to
     # wrong devlivered pages sometimes
-    ProxyPass $PROTO://$CONFIG_APACHE_TCP_ADDR:$PORT/$OMD_SITE retry=0 disablereuse=On nocanon
+    # "upgrade=websocket" (###WS_UPGRADE###) is injected at pack time, only when httpd
+    # supports it (>= 2.4.47); it proxies WebSocket upgrades (e.g. Grafana) through
+    # to the site apache.
+    ProxyPass $PROTO://$CONFIG_APACHE_TCP_ADDR:$PORT/$OMD_SITE retry=0 disablereuse=On nocanon ###WS_UPGRADE###
     ProxyPassReverse $PROTO://$CONFIG_APACHE_TCP_ADDR:$PORT/$OMD_SITE
   </Location>
 </IfModule>

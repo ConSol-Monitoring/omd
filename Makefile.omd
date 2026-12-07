@@ -46,3 +46,11 @@ APACHE_INCLUDEOPT  = IncludeOptional
 else
 APACHE_INCLUDEOPT  = Include
 endif
+
+# Proxying WebSockets (ProxyPass ... upgrade=websocket) exists only in httpd >= 2.4.47;
+# on older httpd the parameter is unknown and aborts config parsing (apache won't start).
+# OMD's oldest distro (RHEL7, httpd 2.4.6) predates it, so the flag is decided per-distro
+# at pack time and injected into the generated ProxyPass. Empty when unsupported, so the
+# placeholder expands to nothing and the config stays valid on old httpd.
+APACHE_WS_UPGRADE = $(shell echo "$(APACHE_VERSION)" | \
+  awk -F. '{ if ($$1==2 && $$2>=4 && $$3>=47) print "upgrade=websocket" }')
