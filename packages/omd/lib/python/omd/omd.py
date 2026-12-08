@@ -191,12 +191,12 @@ def stop_logging():
     g_stdout_log = None
     g_stderr_log = None
 
-def show_success(exit_code):
-    if exit_code == True or exit_code == 0:
+def show_success(success):
+    if success:
         ok()
     else:
         sys.stdout.write(tty_error + "\n")
-    return exit_code
+    return success
 
 
 #   .--Dialog--------------------------------------------------------------.
@@ -704,8 +704,8 @@ def calculate_admin_password(options):
 
 def set_admin_password(pw):
     p = subprocess.Popen(["%s/bin/set_admin_password" % g_sitedir, pw], stderr = subprocess.PIPE, stdout = subprocess.PIPE)
-    response = p.stderr.read()
-    return 0 == os.waitpid(p.pid, 0)[1], response
+    _, response = p.communicate()
+    return p.returncode == 0, response
 
 
 def set_admin_password_or_warn(pw):
@@ -1952,9 +1952,9 @@ def call_init_scripts(sitename, command, daemon = None):
     # but first do stop all, then start all again! This
     # preserves the order.
     if command == "restart" and daemon == None:
-        call_init_scripts(sitename, "stop", daemon)
-        call_init_scripts(sitename, "start", daemon)
-        return
+        stop_status = call_init_scripts(sitename, "stop", daemon)
+        start_status = call_init_scripts(sitename, "start", daemon)
+        return max(stop_status, start_status)
 
     # OMD guarantees OMD_ROOT to be the current directory
     os.chdir(site_dir(sitename))
@@ -1979,9 +1979,9 @@ def call_init_scripts(sitename, command, daemon = None):
                 ok = False
 
     if ok:
-         return 0
+        return 0
     else:
-         return 2
+        return 2
 
 def check_status(sitename, display=True, daemon=None, bare=False):
     import psutil
@@ -2162,14 +2162,14 @@ def get_init_script_meta(script, site_config, processlist=None):
     if meta["pidfile"] != None:
         try:
             with open(meta["pidfile"], 'r') as fd:
-                pid = fd.read().strip()
+                pid = int(fd.read().strip())
                 if check_pid(pid):
                     meta["pid"] = pid
                 else:
                     # remove stale pid file
                     sys.stderr.write("removing stale pid file: %s\n" % meta["pidfile"])
                     os.remove(meta["pidfile"])
-        except Exception:
+        except (OSError, ValueError, OverflowError):
             pass
 
     if meta["pid"] == None and meta["binary"] != None and processlist != None:
@@ -2185,12 +2185,15 @@ def get_init_script_meta(script, site_config, processlist=None):
 
 
 def check_pid(pid):
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
-    except OSError:
+    except ProcessLookupError:
         return False
-    else:
+    except PermissionError:
         return True
+    return True
 
 #.
 #   .--Config & Hooks------------------------------------------------------.
@@ -2874,13 +2877,13 @@ def init_cmd(name, action):
 def reload_apache():
     sys.stdout.write("Reloading Apache...")
     sys.stdout.flush()
-    show_success(os.system("%s graceful" % g_info["APACHE_CTL"]) >> 8)
+    show_success(os.system("%s graceful" % g_info["APACHE_CTL"]) == 0)
 
 def restart_apache():
     if os.system(init_cmd(g_info['APACHE_INIT_NAME'], 'status') + ' >/dev/null 2>&1') >> 8 == 0:
         sys.stdout.write("Restarting Apache...")
         sys.stdout.flush()
-        show_success(os.system(init_cmd(g_info['APACHE_INIT_NAME'], 'restart') + ' >/dev/null') >> 8)
+        show_success(os.system(init_cmd(g_info['APACHE_INIT_NAME'], 'restart') + ' >/dev/null') == 0)
     else:
         print("restart apache failed")
         print(init_cmd(g_info['APACHE_INIT_NAME'], 'status'))
@@ -3393,7 +3396,7 @@ def main_disable(args, options):
     if not site_is_stopped(g_sitename):
         os.system('/usr/bin/omd stop %s' % g_sitename)
 
-    unmount_tmpfs(g_sitename, options.kill)
+    unmount_tmpfs(g_sitename, kill=options.kill)
     sys.stdout.write("Disabling Apache configuration for this site...")
     delete_apache_hook(g_sitename)
     ok()
@@ -3492,8 +3495,8 @@ def main_diag(args, options={}):
 def call_diag_script(script):
     errors = 0
     p = subprocess.Popen([script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    exitcode = p.wait()
     output = p.communicate()
+    exitcode = p.returncode
     for line in output[0].decode("UTF-8").splitlines():
         if line.startswith("OK"):
             sys.stdout.write("  " + tty_ok + " %s\n" % line[3:])
@@ -4207,7 +4210,7 @@ def main_mount(args, options = {}):
                 stderr=stderr
             )
 
-            if not p.wait():
+            if p.wait() != 0:
                 exit_status = 1
     else:
         # Skip the site even when it is partly running
@@ -4335,10 +4338,12 @@ def main_init_action(command, args, options={}):
     while parallel and processes:
         for site_id, p in processes[:]:
             buf = site_buf.get(site_id, b"")
+            eof = False
             try:
                 while True:
                     b = p.stdout.read(1024)
                     if not b:
+                        eof = b == b""
                         break
                     buf += b
             except IOError as e:
@@ -4356,7 +4361,10 @@ def main_init_action(command, args, options={}):
 
             site_buf[site_id] = buf
 
-            if not buf and p.poll() is not None:
+            if eof and p.poll() is not None:
+                if buf:
+                    parallel_output(site_id, buf + b"\n")
+                del site_buf[site_id]
                 exit_states.append(p.returncode)
                 processes.remove((site_id, p))
         time.sleep(0.01)
