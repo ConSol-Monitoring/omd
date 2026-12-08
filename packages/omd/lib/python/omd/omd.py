@@ -2141,8 +2141,7 @@ def get_init_script_meta(script, site_config, processlist=None):
                     meta["pid"] = pid
                 else:
                     # remove stale pid file
-                    if opt_verbose:
-                        sys.stderr.write("removing stale pid file: %s\n" % meta["pidfile"])
+                    sys.stderr.write("removing stale pid file: %s\n" % meta["pidfile"])
                     os.remove(meta["pidfile"])
         except (OSError, ValueError, OverflowError):
             pass
