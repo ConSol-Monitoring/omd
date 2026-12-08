@@ -58,7 +58,11 @@ if(-f $makefile) {
         chomp($built_version);
         $built_version =~ s/^go//mx;
         is($built_version, $expected_version, "built golang version matches Makefile VERSION");
+    } else {
+        diag("No VERSION entry found in $makefile; skipping built-version consistency check");
     }
+} else {
+    diag("Makefile not found at $makefile; skipping built-version consistency check");
 }
 
 `ln -s $go/bin/go /omd/sites/$site/local/bin/go`;
