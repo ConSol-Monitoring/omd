@@ -3690,8 +3690,8 @@ def main_vimdiff(args, options={}):
     global opt_verbose
     opt_verbose = True
 
-    if len(args) == 0:
-        bail_out(tty_error + ": Sorry, 'omd vimdiff' requires a filename as argument.")
+    if len(args) != 1 or not os.path.isfile(args[0]):
+        bail_out(tty_error + ": Sorry, 'omd vimdiff' requires a single filename as argument.")
 
     for arg in args:
         diff_list(from_skelroot, g_sitedir, from_version, arg, "vimdiff")
