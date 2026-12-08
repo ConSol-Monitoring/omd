@@ -147,6 +147,9 @@ def ok():
     sys.stdout.write(tty_ok + "\n")
 
 def bail_out(message):
+    # argument can be an int, or string
+    # integers are used for exit code
+    # other types exit with 1 , and the object is printed to stderr
     sys.exit(message)
 
 # Is used to duplicate output from stdout/stderr to a logfiles. This
