@@ -3600,26 +3600,17 @@ def main_mv_or_cp(what, args, options={}):
 
         rsync_args.extend([site_dir(old) + "/", site_dir(new) + "/"])
 
-        def cleanup_failed_copy():
-            # Do not leave a half-copied site and a new system user behind.
-            if reuse:
-                return
-            shutil.rmtree(site_dir(new), ignore_errors=True)
-            userdel(new)
-
         try:
             rsync_rc = subprocess.call(rsync_args)
         except OSError as e:
-            cleanup_failed_copy()
             bail_out(tty_error + ": Cannot %s site '%s' to '%s': %s" % (action, old, new, e))
 
         if rsync_rc == 24:
-            # Some files vanished while copying.  This is normal for a
-            # running site and the previous check_call change must not turn
-            # it into a failed copy.
+            # Some files vanished while copying.
+            # This is normal for a running site and the previous check_call change.
+            # Must not turn it into a failed copy.
             sys.stderr.write("WARNING: rsync reported files that vanished while copying: %s -> %s\n" % (old, new))
         elif rsync_rc != 0:
-            cleanup_failed_copy()
             bail_out(tty_error + ": Cannot %s site '%s' to '%s': rsync exited with status %d" %
                      (action, old, new, rsync_rc))
 
