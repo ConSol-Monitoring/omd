@@ -152,7 +152,7 @@ for my $file (glob("/omd/sites/$site/bin/* /omd/sites/$site/lib/monitoring-plugi
         if($scan_output !~ /govulncheck: unrecognized binary format/) {
             if($scan_output !~ /\QNo vulnerabilities found\E/m) {
                 fail("govulncheck issues found in: $file");
-                diag($scan_output) if($scan_output && !$skipped);
+                diag($scan_output) if $scan_output;
             }
             next;
         }
@@ -167,9 +167,9 @@ for my $file (glob("/omd/sites/$site/bin/* /omd/sites/$site/lib/monitoring-plugi
             exit    => undef,
         });
         my $unpacked_output = ($stdout // '') . ($stderr // '');
-        if($unpacked_output !~ /No vulnerabilities found|govulncheck: unrecognized binary format/m) {
+        if($unpacked_output !~ /No vulnerabilities found/m) {
             fail("govulncheck issues found in: $file");
-            diag($unpacked_output) if($unpacked_output && !$skipped);
+            diag($unpacked_output) if $unpacked_output;
         }
 
         unlink("/var/tmp/".$basename);
