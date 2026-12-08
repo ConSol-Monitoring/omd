@@ -12,7 +12,7 @@ BEGIN {
     use lib "$FindBin::Bin/lib/lib/perl5";
 }
 
-plan( tests => 650 );
+plan( tests => 666 );
 
 my $omd_bin = TestUtils::get_omd_bin();
 
@@ -279,6 +279,15 @@ TestUtils::test_command({ cmd => "/bin/su - $site -c 'PS1=test source .bashrc; c
 TestUtils::test_command({ cmd => "/bin/su - $site -c 'PS1=test source .bashrc; COMP_CWORD=1 COMP_WORDS=etc/init.d/rrdcached _omd_service; echo \"\${COMPREPLY[\@]}\"'", like => ['/start/', '/stop/', '/flush/']  });
 
 ########################################
+# omd diff must report permission-only changes and reset must clear them
+TestUtils::test_command({ cmd => "/bin/su - $site -c 'chmod 640 etc/htpasswd'" });
+TestUtils::test_command({ cmd => "/bin/su - $site -c 'omd diff'",
+    like => ['/Changed permissions etc\/htpasswd/'], exit => 1 });
+TestUtils::test_command({ cmd => "/bin/su - $site -c 'omd reset etc/htpasswd'" });
+TestUtils::test_command({ cmd => "/bin/su - $site -c 'omd diff etc/htpasswd'", like => '/^$/' });
+TestUtils::test_command({ cmd => "/bin/su - $site -c 'omd vimdiff etc'",
+    exit => 1, errlike => qr/requires a single filename/ });
+
 # omd reset on complete etc/
 TestUtils::test_command({ cmd => "/bin/sh -c 'rm -rf /omd/sites/$site/etc/*'" });
 TestUtils::test_command({ cmd => "/bin/su - $site -c 'omd reset etc/'", like => '/^$/' });

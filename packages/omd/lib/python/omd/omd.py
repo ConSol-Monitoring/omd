@@ -28,6 +28,7 @@ import os
 import sys
 import abc
 import argparse
+import atexit
 import grp
 import pwd
 import re
@@ -130,6 +131,7 @@ set_colors()
 
 g_stdout_log = None
 g_stderr_log = None
+g_logging_atexit_registered = False
 
 
 #   .--Logging-------------------------------------------------------------.
@@ -169,10 +171,10 @@ class Log(object):
 
         self.color_replace = re.compile(r"\033\[\d{1,2}m", re.UNICODE)
 
-    def __del__(self):
-        if self.fd == 1:
+    def close(self):
+        if self.fd == 1 and sys.stdout is self:
             sys.stdout = self.orig
-        else:
+        elif self.fd != 1 and sys.stderr is self:
             sys.stderr = self.orig
         self.log.close()
 
@@ -185,14 +187,27 @@ class Log(object):
         self.orig.flush()
 
 def start_logging(logfile):
-    global g_stdout_log, g_stderr_log
+    global g_stdout_log, g_stderr_log, g_logging_atexit_registered
     g_stdout_log = Log(1, logfile)
     g_stderr_log = Log(2, logfile)
+    if not g_logging_atexit_registered:
+        # Every start_logging() should normally have a matching
+        # stop_logging().  This fallback also handles SystemExit and
+        # exceptions in paths which do not reach the normal cleanup.
+        atexit.register(stop_logging)
+        g_logging_atexit_registered = True
 
 def stop_logging():
     global g_stdout_log, g_stderr_log
+    stdout_log, stderr_log = g_stdout_log, g_stderr_log
     g_stdout_log = None
     g_stderr_log = None
+    try:
+        if stdout_log is not None:
+            stdout_log.close()
+    finally:
+        if stderr_log is not None:
+            stderr_log.close()
 
 def show_success(success):
     if success:
@@ -1151,6 +1166,7 @@ def merge_update_file(relpath, userdir, old_version, new_version, skel_path, dry
                         print_conflict(p, ("skeleton file of version %s not readable" % (version)))
                         if opt_verbose:
                             print("%s\n" % e)
+                        return None
                     elif opt_conflict in [ "abort", "install" ]:
                         bail_out(tty_error + ": Skeleton file '%s' of version %s not readable." % (p, version))
                     elif opt_conflict == "keepold" or not user_confirms("Skeleton file of version %s not readable" % version,
@@ -1165,7 +1181,7 @@ def merge_update_file(relpath, userdir, old_version, new_version, skel_path, dry
                         relpath,
                         "retry", "Retry reading the file (after you've fixed it)",
                         "ignore", "Assume the file to be empty"):
-                        skel_content = ""
+                        skel_content = b""
                         break
             open("%s-%s" % (user_path, version), "wb").write(replace_tags(skel_content, replacements))
         version_patch = os.popen("diff -u %s-%s %s-%s" % (user_path, old_version, user_path, new_version)).read()
@@ -1191,6 +1207,9 @@ def merge_update_file(relpath, userdir, old_version, new_version, skel_path, dry
                 pass
 
     merge_res = try_merge()
+    if merge_res is None:
+        clean_local_temp_files()
+        return
     if merge_res[0] == 0:
         clean_local_temp_files()
         sys.stdout.write(good + " Merged         %s\n" % fn)
@@ -3713,8 +3732,8 @@ def main_vimdiff(args, options={}):
     global opt_verbose
     opt_verbose = True
 
-    if len(args) == 0:
-        bail_out(tty_error + ": Sorry, 'omd vimdiff' requires a filename as argument.")
+    if len(args) != 1 or not os.path.isfile(args[0]):
+        bail_out(tty_error + ": Sorry, 'omd vimdiff' requires a single filename as argument.")
 
     for arg in args:
         diff_list(from_skelroot, g_sitedir, from_version, arg, "vimdiff")
@@ -3840,8 +3859,8 @@ def diff_list(from_skelroot, g_sitedir, from_version, orig_path, diff_binary = N
 
     changed = 0
     def print_diff_and_count(rel_path, source_path, target_path, source_version, source_perms, diff_binary = None):
-        if print_diff(rel_path, source_path, target_path, source_version, source_perms, diff_binary = None):
-            nonlocal changed
+        nonlocal changed
+        if print_diff(rel_path, source_path, target_path, source_version, source_perms, diff_binary=diff_binary):
             changed += 1
 
     if not os.path.isdir(abs_path):
@@ -3850,7 +3869,7 @@ def diff_list(from_skelroot, g_sitedir, from_version, orig_path, diff_binary = N
         if not rel_path:
             rel_path = "."
         walk_skel(from_skelroot, print_diff_and_count, (from_skelroot, g_sitedir,
-                  from_version, old_perms), {}, depth_first=False, relbase = rel_path)
+                  from_version, old_perms, diff_binary), {}, depth_first=False, relbase = rel_path)
     return changed
 
 
@@ -3858,15 +3877,21 @@ def print_diff(rel_path, source_path, target_path, source_version, source_perms,
     source_file = source_path + '/' + rel_path
     target_file = target_path + '/' + rel_path
 
-    source_perm = get_skel_permissions(source_version, source_perms, rel_path)
-    target_perm = get_file_permissions(target_file)
-
     source_type = filetype(source_file)
     target_type = filetype(target_file)
 
+    # Permission bits on symlinks are irrelevant on Linux and get_file_permissions()
+    # would follow the link and compare the target's permissions.
+    if source_type == "link" or target_type == "link":
+        source_perm = None
+        target_perm = None
+    else:
+        source_perm = get_skel_permissions(source_version, source_perms, rel_path)
+        target_perm = get_file_permissions(target_file)
+
     changed_type, changed_content, changed = file_status(source_file, target_file)
 
-    if not changed:
+    if not changed and (source_perm is None or source_perm == target_perm):
         return False
 
     fn = tty_bold + rel_path + tty_normal
@@ -3922,7 +3947,7 @@ def print_diff(rel_path, source_path, target_path, source_version, source_perms,
     elif changed_content and not changed_type:
         print_status(good, fn, 'c', 'Changed content')
 
-    if source_perm != target_perm:
+    if source_perm is not None and target_perm is not None and source_perm != target_perm:
         print_status(warn, fn, 'p', 'Changed permissions')
 
     return True
