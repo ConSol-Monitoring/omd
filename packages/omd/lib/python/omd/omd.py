@@ -3620,15 +3620,28 @@ def main_mv_or_cp(what, args, options={}):
         if not reuse:
             os.mkdir(site_dir(new))
 
-        addopts = ""
+        rsync_args = ["/usr/bin/rsync", "-ax"]
         for p in get_exclude_patterns(options):
-            addopts += " --exclude '/%s'" % p
+            rsync_args.extend(["--exclude", "/" + p])
 
         if opt_verbose:
-            addopts += " -v"
+            rsync_args.append("-v")
 
-        os.system("/usr/bin/rsync -ax %s '%s/' '%s/'" %
-                (addopts, site_dir(g_sitename), site_dir(new)))
+        rsync_args.extend([site_dir(old) + "/", site_dir(new) + "/"])
+
+        try:
+            rsync_rc = subprocess.call(rsync_args)
+        except OSError as e:
+            bail_out(tty_error + ": Cannot %s site '%s' to '%s': %s" % (action, old, new, e))
+
+        if rsync_rc == 24:
+            # Some files vanished while copying.
+            # This is normal for a running site and the previous check_call change.
+            # Must not turn it into a failed copy.
+            sys.stderr.write("WARNING: rsync reported files that vanished while copying: %s -> %s\n" % (old, new))
+        elif rsync_rc != 0:
+            bail_out(tty_error + ": Cannot %s site '%s' to '%s': rsync exited with status %d" %
+                     (action, old, new, rsync_rc))
 
     # give new user all files
     chown_tree(site_dir(new), new)
