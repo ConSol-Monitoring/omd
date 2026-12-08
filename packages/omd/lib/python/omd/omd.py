@@ -147,6 +147,9 @@ def ok():
     sys.stdout.write(tty_ok + "\n")
 
 def bail_out(message):
+    # argument can be an int, or string
+    # integers are used for exit code
+    # other types exit with 1 , and the object is printed to stderr
     sys.exit(message)
 
 # Is used to duplicate output from stdout/stderr to a logfiles. This
@@ -2506,7 +2509,7 @@ def config_set_value(hook_name, value, save = True):
     # be our new value (i.e. hook disagrees with the new setting!)
     exitcode, answer = call_hook(hook_name, ["set", value])
     if exitcode:
-        return
+        bail_out(tty_error + ": Failed to set config variable '%s' (rc: %d)." % (hook_name, exitcode))
 
     if len(answer) > 0:
         value = answer.strip()
@@ -2639,9 +2642,6 @@ def config_configure_hook(hook_name):
         dialog_function(title, descr, choices, value, "Change", "Cancel")
     if change:
         config_set_value(hook["name"], new_value)
-        g_site_conf[hook_name] = new_value
-        save_site_conf()
-        config_set_all()
         load_hook_dependencies()
 
 def call_init_hook(command, when):
