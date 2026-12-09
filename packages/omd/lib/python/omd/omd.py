@@ -58,6 +58,10 @@ g_dir_mode      = 0o755
 g_file_mode     = 0o644
 os.umask(0o022)
 
+# Prefix for temporary restore directories below /omd/sites.  They must
+# never be treated as real sites by all_sites().
+RESTORE_STAGING_PREFIX = ".restore-"
+
 # colored output: default on when stdout is a tty, forced on with --color
 # or OMD_COLOR=1 (e.g. under `watch -c` where stdout is piped), always off
 # when NO_COLOR is set (no-color.org, its mere presence is enough).
@@ -602,7 +606,9 @@ def site_exists(sitename):
     return os.path.exists(site_dir(sitename))
 
 def all_sites():
-    l = [ s for s in os.listdir("/omd/sites") if os.path.isdir(os.path.join("/omd/sites/", s)) ]
+    l = [ s for s in os.listdir("/omd/sites")
+          if not s.startswith(RESTORE_STAGING_PREFIX)
+          and os.path.isdir(os.path.join("/omd/sites/", s)) ]
     l.sort()
     return l
 
@@ -1030,9 +1036,12 @@ def write_file_no_follow(path, content):
 
 
 def patch_template_file(src, dst, old, new):
-    # Do not let a site-controlled symlink redirect the patch operation.
+    # A user-created symlink in the site is allowed to point outside the
+    # skeleton (for example into an NFS mount).  Do not patch through it;
+    # skip it with a warning instead of aborting an update halfway through.
     if os.path.islink(dst):
-        bail_out(tty_error + ": Refusing to patch symbolic link: %s" % dst)
+        sys.stderr.write("WARNING: skipping symbolic link %s\n" % dst)
+        return
 
     # Create patch from old instantiated skeleton file to new one
     content = open(src, "rb").read()
@@ -4609,8 +4618,16 @@ def validate_backup_symlink(tarinfo, linkroot, oldroot=None):
         if os.path.commonpath([allowed, resolved]) == allowed:
             return
 
-    bail_out(tty_error + ": Backup symlink target escapes site directory: %s -> %s"
-             % (tarinfo.name, tarinfo.linkname))
+    # Internal restore metadata must never point outside the allowed roots.
+    if tarinfo.name == ".backup_meta/skel" or tarinfo.name.startswith(".backup_meta/skel/"):
+        bail_out(tty_error + ": Backup symlink target escapes site directory: %s -> %s"
+                 % (tarinfo.name, tarinfo.linkname))
+
+    # Custom site symlinks may intentionally point into NFS mounts or other
+    # shared storage.  Warn instead of rejecting the complete restore; file
+    # writes below a symlinked parent are still checked by checked_path().
+    sys.stderr.write("WARNING: Backup symlink target outside OMD roots: %s -> %s\n"
+                     % (tarinfo.name, tarinfo.linkname))
 
 
 def validate_backup_file(tarinfo, sitedir, linkroot=None, oldroot=None):
@@ -4658,7 +4675,14 @@ def extract_backup_file(tar, tarinfo, sitedir, linkroot=None, oldroot=None):
     # archived mode; this also protects Python versions without tar filters.
     safe_mode = None
     if tarinfo.mode is not None:
-        safe_mode = (tarinfo.mode & 0o7777) & ~(stat.S_ISUID | stat.S_ISGID)
+        # Setuid is never useful on a restored site file and is stripped
+        # everywhere.  Setgid is also stripped from files; directories keep
+        # setgid because OMD's skeleton intentionally uses group inheritance
+        # for log and var directories.
+        strip_bits = stat.S_ISUID
+        if not tarinfo.isdir():
+            strip_bits |= stat.S_ISGID
+        safe_mode = (tarinfo.mode & 0o7777) & ~strip_bits
         tarinfo.mode = safe_mode
 
     # workaround https://bugs.python.org/issue40049
@@ -4800,7 +4824,11 @@ def main_restore(args, options={}):
     import tempfile
 
     # Validate the complete archive before stopping or changing the site.
-    preflight_dir = tempfile.mkdtemp(prefix=".restore-check-", dir="/tmp")
+    # Preflight sees an empty temporary directory, so a symlink followed by
+    # a file below it is caught again during extraction against the real
+    # staging directory.  The important property here is that the old site
+    # is not touched before the complete archive has been validated.
+    preflight_dir = tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX + "check-", dir="/tmp")
     try:
         preflight_backup(tar, sitename, preflight_dir, g_sitedir, site_dir(sitename))
     finally:
@@ -4841,7 +4869,7 @@ def main_restore(args, options={}):
         # Restore into a sibling directory first, then swap it into place.
         # This keeps the old site intact if extraction fails.
         try:
-            staging_dir = tempfile.mkdtemp(prefix=".restore-%s-" % g_sitename,
+            staging_dir = tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX + "%s-" % g_sitename,
                                            dir=os.path.dirname(g_sitedir))
         except OSError as e:
             if am_root():
