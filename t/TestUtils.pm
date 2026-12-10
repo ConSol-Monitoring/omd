@@ -1135,6 +1135,7 @@ sub _clean_stderr {
     $text =~ s/\[[^]]+\] \[warn\] _default_ VirtualHost overlap on port 443, the first has precedence//g;
     $text =~ s/\[warn\] module \w+ is already loaded, skipping//g;
     $text =~ s/Syntax OK//g;
+    $text =~ s/^removing stale pid file: [^\n]*\n?//mg;
     $text =~ s/no crontab for \w+//g;
     $text =~ s/mysql\w*: Deprecated program name\. It will be removed in a future release.*//g;
     return $text;
