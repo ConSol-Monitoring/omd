@@ -3,9 +3,9 @@ include ../../Makefile.omd
 .PHONY: skel
 
 NAME       = blackbox_exporter
-VERSION    = 0.29.1
+VERSION    = 0.30.0
 BRANCH     = master
-SRC        = $(NAME)-$(VERSION).tar.gz
+SRC        = $(NAME)-$(VERSION).tar.xz
 GOPKG      = 1.27
 GOVERSION  = $(shell grep ^VERSION ../go-${GOPKG}/Makefile | awk '{ print $$3 }')
 PWD        = $(shell pwd)
@@ -48,5 +48,5 @@ package: clean
 	curl -fLo $(NAME)-$(VERSION).tar.gz https://github.com/prometheus/$(NAME)/archive/v$(VERSION).tar.gz
 	tar xf $(NAME)-$(VERSION).tar.gz
 	cd $(NAME)-$(VERSION) && env PATH=$(GOROOT)/bin:$(PATH) go mod vendor
-	tar czf $(NAME)-$(VERSION).tar.gz $(NAME)-$(VERSION)
-	rm -r $(NAME)-$(VERSION)
+	XZ_OPT=-8 tar cJf $(NAME)-$(VERSION).tar.xz $(NAME)-$(VERSION)
+	rm -r $(NAME)-$(VERSION) $(NAME)-$(VERSION).tar.gz
