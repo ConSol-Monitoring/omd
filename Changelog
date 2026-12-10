@@ -23,7 +23,7 @@ next:
             - update to 13.4.0
           - prometheus:
             - update to 3.13.6
-            - alertmanager update to 0.34.2
+            - alertmanager update to 0.35.1
             - blackbox_exporter update to 0.30.0
           - apache:
             - add WebSocket proxy upgrade support

@@ -3,9 +3,9 @@ include ../../Makefile.omd
 .PHONY: skel
 
 NAME       = alertmanager
-VERSION    = 0.34.2
+VERSION    = 0.35.1
 BRANCH     = master
-SRC        = $(NAME)-$(VERSION).tar.gz
+SRC        = $(NAME)-$(VERSION).tar.xz
 WEBSRC     = $(NAME)-web-ui-$(VERSION).tar.gz
 GOPKG      = 1.27
 GOVERSION  = $(shell grep ^VERSION ../go-${GOPKG}/Makefile | awk '{ print $$3 }')
@@ -24,7 +24,7 @@ LDFLAGS    = "\
 "
 
 build:
-	tar zxf $(SRC)
+	tar xJf $(SRC)
 	cd $(NAME)-$(VERSION) && \
 		tar -C ui/app -xvzf ../$(WEBSRC)
 	cd $(NAME)-$(VERSION) && \
@@ -79,5 +79,5 @@ package: clean
 	curl -fLo $(WEBSRC) https://github.com/prometheus/$(NAME)/releases/download/v$(VERSION)/$(NAME)-web-ui-$(VERSION).tar.gz
 	tar xf $(NAME)-$(VERSION).tar.gz
 	cd $(NAME)-$(VERSION) && env PATH=$(GOROOT)/bin:$(PATH) go mod vendor
-	tar czf $(NAME)-$(VERSION).tar.gz $(NAME)-$(VERSION)
-	rm -r $(NAME)-$(VERSION)
+	XZ_OPT=-8 tar cJf $(NAME)-$(VERSION).tar.xz $(NAME)-$(VERSION)
+	rm -r $(NAME)-$(VERSION) $(NAME)-$(VERSION).tar.gz

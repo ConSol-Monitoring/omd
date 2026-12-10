@@ -21,7 +21,7 @@ LDFLAGS    = "\
 "
 
 build:
-	tar zxf $(SRC)
+	tar xJf $(SRC)
 	mkdir -p $(NAME)-$(VERSION)/build
 	cd $(NAME)-$(VERSION) && \
 		$(GOROOT)/bin/go build -mod=vendor -trimpath -ldflags $(LDFLAGS) -o build/$(NAME) github.com/prometheus/$(NAME)
