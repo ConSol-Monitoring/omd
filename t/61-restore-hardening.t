@@ -109,13 +109,21 @@ ok(make_backup($base), "created base backup");
     system("rm -rf $victim");
 }
 
-# Restore staging directories must not be listed as sites.
+# A file below an external symlink must be rejected during preflight, before
+# the existing site is removed.
 {
-    my $fake = "/omd/sites/.restore-restore61-$$";
-    system("mkdir -p $fake");
-    my $out = `$omd_bin sites 2>&1`;
-    unlike($out, qr/\.restore-restore61-\Q$$\E/, "restore staging directory is not listed as a site");
-    system("rmdir $fake");
+    my $victim = "/tmp/restore61_write_victim_$$";
+    system("mkdir -p $victim");
+    my $bad = "/tmp/restore61_symlink_write_$$.tar.gz";
+    ok(create_target(), "created restore target for write-through test");
+    ok(inject($base, $bad, "symlink-write", $victim), "crafted symlink plus file below it");
+    my ($rc, $out) = restore_target($bad);
+    ok($rc != 0, "file below external symlink is rejected");
+    like($out, qr/Backup path escapes site directory/, "write-through error is reported");
+    ok(-f "/omd/sites/$target/keep-marker.txt", "existing site survives rejected write-through restore");
+    ok(!-e "$victim/pwn", "no file was written below the external symlink");
+    unlink($bad);
+    system("rm -rf $victim");
 }
 
 system("$omd_bin rm --force $target >/dev/null 2>&1");

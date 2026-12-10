@@ -58,10 +58,6 @@ g_dir_mode      = 0o755
 g_file_mode     = 0o644
 os.umask(0o022)
 
-# Prefix for temporary restore directories below /omd/sites.  They must
-# never be treated as real sites by all_sites().
-RESTORE_STAGING_PREFIX = ".restore-"
-
 # colored output: default on when stdout is a tty, forced on with --color
 # or OMD_COLOR=1 (e.g. under `watch -c` where stdout is piped), always off
 # when NO_COLOR is set (no-color.org, its mere presence is enough).
@@ -606,9 +602,7 @@ def site_exists(sitename):
     return os.path.exists(site_dir(sitename))
 
 def all_sites():
-    l = [ s for s in os.listdir("/omd/sites")
-          if not s.startswith(RESTORE_STAGING_PREFIX)
-          and os.path.isdir(os.path.join("/omd/sites/", s)) ]
+    l = [ s for s in os.listdir("/omd/sites") if os.path.isdir(os.path.join("/omd/sites/", s)) ]
     l.sort()
     return l
 
@@ -4711,7 +4705,17 @@ def preflight_backup(tar, sitename, sitedir, linkroot=None, oldroot=None):
         for tarinfo in tar:
             if not prepare_backup_member(tarinfo, sitename):
                 continue
-            validate_backup_file(tarinfo, sitedir, linkroot, oldroot)
+            targetpath = validate_backup_file(tarinfo, sitedir, linkroot, oldroot)
+            if tarinfo.issym():
+                # Materialize symlinks in the otherwise empty preflight
+                # directory.  This makes a following member below an
+                # external symlink fail validation before the live site is
+                # removed, while still allowing the symlink itself.
+                parent = os.path.dirname(targetpath)
+                os.makedirs(parent, exist_ok=True)
+                if os.path.lexists(targetpath):
+                    os.unlink(targetpath)
+                os.symlink(tarinfo.linkname, targetpath)
             seen_member = True
     except (tarfile.TarError, EOFError, OSError) as e:
         bail_out(tty_error + ": Failed to read backup: %s" % e)
@@ -4824,11 +4828,10 @@ def main_restore(args, options={}):
     import tempfile
 
     # Validate the complete archive before stopping or changing the site.
-    # Preflight sees an empty temporary directory, so a symlink followed by
-    # a file below it is caught again during extraction against the real
-    # staging directory.  The important property here is that the old site
-    # is not touched before the complete archive has been validated.
-    preflight_dir = tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX + "check-", dir="/tmp")
+    # Preflight also materializes symlinks in an empty temporary directory,
+    # so a file below a symlink pointing outside the site is rejected before
+    # the existing site is removed.
+    preflight_dir = tempfile.mkdtemp(prefix=".restore-check-", dir="/tmp")
     try:
         preflight_backup(tar, sitename, preflight_dir, g_sitedir, site_dir(sitename))
     finally:
@@ -4861,90 +4864,35 @@ def main_restore(args, options={}):
                     (g_sitename, source == '-' and 'stdin' or source))
     sys.stdout.flush()
 
-    staging_dir = None
-    old_backup = None
     created_user = False
-    site_replaced = False
+    if reuse:
+        sys.stdout.write("Deleting existing site data...")
+        # remove site folder (when doing this as user, skip only on errors below the sitefolder itself)
+        shutil.rmtree(g_sitedir, onerror=lambda f,p,e: p != g_sitedir and not am_root() and bail_out(tty_error + ": %s" % e[1]))
+        ok()
+    else:
+        uid = options.uid
+        gid = options.gid
+        useradd(g_sitename, uid, gid) # None for uid/gid means: let Linux decide
+        created_user = True
+
+    if not os.path.exists(g_sitedir):
+        os.mkdir(g_sitedir)
+
     try:
-        # Restore into a sibling directory first, then swap it into place.
-        # This keeps the old site intact if extraction fails.
-        try:
-            staging_dir = tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX + "%s-" % g_sitename,
-                                           dir=os.path.dirname(g_sitedir))
-        except OSError as e:
-            if am_root():
-                bail_out(tty_error + ": Cannot create temporary restore directory: %s" % e)
-            # Non-root users may not be able to write to /omd/sites. Fall
-            # back to the old in-place behavior after the preflight check.
-            staging_dir = None
-
-        if staging_dir is None:
-            # Non-root fallback: extraction still happens in place.
-            if reuse:
-                sys.stdout.write("Deleting existing site data...")
-                # remove site folder (when doing this as user, skip only on errors below the sitefolder itself)
-                shutil.rmtree(g_sitedir, onerror=lambda f,p,e: p != g_sitedir and not am_root() and bail_out(tty_error + ": %s" % e[1]))
-                ok()
-                site_replaced = True
-            else:
-                uid = options.uid
-                gid = options.gid
-                useradd(g_sitename, uid, gid) # None for uid/gid means: let Linux decide
-                created_user = True
-
-            if not os.path.exists(g_sitedir):
-                os.mkdir(g_sitedir)
-            site_replaced = True
-
-            extract_backup_archive(tar, sitename, g_sitedir, g_sitedir, site_dir(sitename))
-            tar.close()
-        else:
-            extract_backup_archive(tar, sitename, staging_dir, g_sitedir, site_dir(sitename))
-            tar.close()
-
-            if not reuse:
-                uid = options.uid
-                gid = options.gid
-                useradd(g_sitename, uid, gid) # None for uid/gid means: let Linux decide
-                created_user = True
-                # Some useradd implementations create the home directory.
-                # It must not stand in the way of moving the restored tree in.
-                if os.path.exists(g_sitedir):
-                    shutil.rmtree(g_sitedir)
-
-            if reuse:
-                sys.stdout.write("Deleting existing site data...")
-                old_backup = staging_dir + ".old"
-                if os.path.exists(g_sitedir):
-                    os.rename(g_sitedir, old_backup)
-                    site_replaced = True
-                ok()
-
-            os.rename(staging_dir, g_sitedir)
-            site_replaced = True
-            staging_dir = None
+        extract_backup_archive(tar, sitename, g_sitedir, g_sitedir, site_dir(sitename))
     except BaseException:
-        # The extraction was not committed. Remove the staging directory and
-        # put the previous site back if it was already moved out of the way.
-        if staging_dir is not None:
-            shutil.rmtree(staging_dir, ignore_errors=True)
-        if old_backup is not None:
-            if site_replaced and os.path.exists(g_sitedir):
-                shutil.rmtree(g_sitedir, ignore_errors=True)
-            if os.path.exists(old_backup):
-                try:
-                    os.rename(old_backup, g_sitedir)
-                except OSError as e:
-                    sys.stderr.write("WARNING: cannot restore old site data from %s: %s\n"
-                                     % (old_backup, e))
-        elif site_replaced and not reuse:
-            shutil.rmtree(g_sitedir, ignore_errors=True)
+        # Extraction is no longer staged.  Do not leave a new user/site
+        # behind when the archive fails after the destructive step.
         if created_user:
+            shutil.rmtree(g_sitedir, ignore_errors=True)
             try:
                 userdel(g_sitename)
             except Exception as e:
                 sys.stderr.write("WARNING: cannot remove user %s: %s\n" % (g_sitename, e))
         raise
+    finally:
+        tar.close()
 
     # give new user all files
     if am_root():
@@ -5028,12 +4976,6 @@ def main_restore(args, options={}):
         chown_tree(g_sitedir, g_sitename)
 
     finalize_site("restore", options.apache_reload)
-
-    if old_backup is not None and os.path.exists(old_backup):
-        try:
-            shutil.rmtree(old_backup)
-        except OSError as e:
-            sys.stderr.write("WARNING: cannot remove old site data at %s: %s\n" % (old_backup, e))
 
     if not am_root():
         sys.stdout.write("Restore completed as site user. "

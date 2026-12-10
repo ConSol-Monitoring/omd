@@ -11,6 +11,7 @@ KIND is one of: char, fifo, symlink, skel-symlink.
 - symlink:     symlink at SITE/local/evil-link -> TARGET
 - skel-symlink: SITE/.backup_meta/skel -> TARGET
 - traversal:   SITE/../evil-traversal
+- symlink-write: SITE/local/evil -> TARGET and SITE/local/evil/pwn
 """
 
 import io
@@ -54,6 +55,19 @@ def main():
             info.type = tarfile.REGTYPE
             info.mode = 0o644
             payload = b"path traversal\n"
+            info.size = len(payload)
+            tout.addfile(info, io.BytesIO(payload))
+            return
+        elif kind == "symlink-write":
+            info = tarfile.TarInfo(site + "/local/evil")
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            info.mode = 0o777
+            tout.addfile(info)
+            payload = b"must-not-be-written\n"
+            info = tarfile.TarInfo(site + "/local/evil/pwn")
+            info.type = tarfile.REGTYPE
+            info.mode = 0o644
             info.size = len(payload)
             tout.addfile(info, io.BytesIO(payload))
             return
