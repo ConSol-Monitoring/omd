@@ -1013,7 +1013,30 @@ def patch_skeleton_files(old, new, skelroot=None):
                     sys.stderr.write("Error patching template file '%s': %s\n" %
                             (dst, e))
 
+
+def write_file_no_follow(path, content):
+    # This runs as root during restore.  Never let a symlink in the site
+    # redirect the write to a file outside the site.
+    if os.path.islink(path):
+        bail_out(tty_error + ": Refusing to write through symbolic link: %s" % path)
+
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        bail_out(tty_error + ": Cannot write temporary file %s: %s" % (path, e))
+
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(content)
+
+
 def patch_template_file(src, dst, old, new):
+    # A user-created symlink in the site is allowed to point outside the
+    # skeleton (for example into an NFS mount).  Do not patch through it;
+    # skip it with a warning instead of aborting an update halfway through.
+    if os.path.islink(dst):
+        sys.stderr.write("WARNING: skipping symbolic link %s\n" % dst)
+        return
+
     # Create patch from old instantiated skeleton file to new one
     content = open(src, "rb").read()
     for site in [ old, new ]:
@@ -1024,7 +1047,7 @@ def patch_template_file(src, dst, old, new):
         for hook_name in g_site_conf:
             replacements["###CONFIG_%s###" % hook_name] = g_site_conf[hook_name]
         filename = "%s.skel.%s" % (dst, site)
-        open(filename, "wb").write(replace_tags(content, replacements))
+        write_file_no_follow(filename, replace_tags(content, replacements))
         try_chown(filename, new)
 
     # If old and new skeleton file are identical, then do nothing
@@ -1034,6 +1057,10 @@ def patch_template_file(src, dst, old, new):
         os.remove(old_orig_path)
         os.remove(new_orig_path)
         return
+
+    for patched_path in (dst + ".orig", dst + ".rej"):
+        if os.path.islink(patched_path):
+            bail_out(tty_error + ": Refusing to patch symbolic link: %s" % patched_path)
 
     # Now create a patch from old to new and immediately apply on
     # existing - possibly user modified - file.
@@ -4545,6 +4572,167 @@ def main_backup(args, options={}):
     sys.stderr.write(tty_ok + " backup %s written\n" % dest)
 
 
+def prepare_backup_member(tarinfo, sitename):
+    # Tar archives use the archived site name as their top-level directory.
+    # Strip it and map the special update metadata paths before validating or
+    # extracting the member.
+    sitename_must_be_valid(sitename, reuse=True)
+    if tarinfo.name.split("/", 1)[0] != sitename:
+        bail_out(tty_error + ": Unexpected site path in backup: %s" % tarinfo.name)
+
+    tarinfo.name = '/'.join(tarinfo.name.split('/')[1:])
+    tarinfo.name = re.sub("^version/skel", ".backup_meta/skel", tarinfo.name)
+    tarinfo.name = re.sub("^share/omd/skel.permissions", ".backup_meta/skel.permissions", tarinfo.name)
+
+    if tarinfo.issym() or tarinfo.islnk():
+        parts = tarinfo.linkname.split('/')
+        if tarinfo.name == 'version' and tarinfo.linkname == sitename+'/version':
+            return False
+        if parts[0] == sitename:
+            parts = parts[1:]
+        tarinfo.linkname = '/'.join(parts)
+    return True
+
+
+def validate_backup_symlink(tarinfo, linkroot, oldroot=None):
+    # Resolve a symlink target as it will exist in the restored site.  Tar
+    # symlinks are allowed to point to the site itself or to the (root-owned)
+    # OMD version tree, but not to arbitrary paths outside those trees.
+    link_path = os.path.join(os.path.realpath(linkroot), tarinfo.name)
+    target = tarinfo.linkname
+    if not os.path.isabs(target):
+        target = os.path.join(os.path.dirname(link_path), target)
+    resolved = os.path.realpath(target)
+
+    allowed_roots = [os.path.realpath(linkroot), os.path.realpath("/omd/versions")]
+    if oldroot is not None:
+        allowed_roots.append(os.path.realpath(oldroot))
+
+    for allowed in allowed_roots:
+        if os.path.commonpath([allowed, resolved]) == allowed:
+            return
+
+    # Internal restore metadata must never point outside the allowed roots.
+    if tarinfo.name == ".backup_meta/skel" or tarinfo.name.startswith(".backup_meta/skel/"):
+        bail_out(tty_error + ": Backup symlink target escapes site directory: %s -> %s"
+                 % (tarinfo.name, tarinfo.linkname))
+
+    # Custom site symlinks may intentionally point into NFS mounts or other
+    # shared storage.  Warn instead of rejecting the complete restore; file
+    # writes below a symlinked parent are still checked by checked_path().
+    sys.stderr.write("WARNING: Backup symlink target outside OMD roots: %s -> %s\n"
+                     % (tarinfo.name, tarinfo.linkname))
+
+
+def validate_backup_file(tarinfo, sitedir, linkroot=None, oldroot=None):
+    # The tar format can represent character/block devices, FIFOs and other
+    # special files.  A site never contains those, but the tar filter used
+    # below does not reject them, and extracting them as root would create
+    # device nodes owned by the site user after chown_tree().  Only restore
+    # the member types a real site can contain.
+    if not (tarinfo.isreg() or tarinfo.isdir() or tarinfo.issym() or tarinfo.islnk()):
+        bail_out(tty_error + ": Unsupported special file in backup: %s" % tarinfo.name)
+
+    if linkroot is None:
+        linkroot = sitedir
+    root = os.path.realpath(sitedir)
+
+    def checked_path(name, follow_symlinks=True):
+        if os.path.isabs(name) or ".." in name.split("/"):
+            bail_out(tty_error + ": Invalid path in backup: %s" % name)
+        path = os.path.join(root, name)
+        resolved = os.path.realpath(path if follow_symlinks else os.path.dirname(path))
+        if os.path.commonpath([root, resolved]) != root:
+            bail_out(tty_error + ": Backup path escapes site directory: %s" % name)
+        return path
+
+    if os.path.normpath(tarinfo.name) == "." and not tarinfo.isdir():
+        bail_out(tty_error + ": Invalid site directory entry in backup.")
+
+    # Symlink targets may point outside the site (e.g. version), but their
+    # parent directories and all destinations written through links may not.
+    targetpath = checked_path(tarinfo.name, follow_symlinks=not tarinfo.issym())
+    if tarinfo.islnk():
+        checked_path(tarinfo.linkname)
+    if tarinfo.issym():
+        validate_backup_symlink(tarinfo, linkroot, oldroot)
+    return targetpath
+
+
+def extract_backup_file(tar, tarinfo, sitedir, linkroot=None, oldroot=None):
+    import tarfile
+
+    targetpath = validate_backup_file(tarinfo, sitedir, linkroot, oldroot)
+
+    # A backup must not be able to install root-owned setuid/setgid files.
+    # Strip these bits before extraction as well as before restoring the
+    # archived mode; this also protects Python versions without tar filters.
+    safe_mode = None
+    if tarinfo.mode is not None:
+        # Setuid is never useful on a restored site file and is stripped
+        # everywhere.  Setgid is also stripped from files; directories keep
+        # setgid because OMD's skeleton intentionally uses group inheritance
+        # for log and var directories.
+        strip_bits = stat.S_ISUID
+        if not tarinfo.isdir():
+            strip_bits |= stat.S_ISGID
+        safe_mode = (tarinfo.mode & 0o7777) & ~strip_bits
+        tarinfo.mode = safe_mode
+
+    # workaround https://bugs.python.org/issue40049
+    if tarinfo.issym() and os.path.lexists(targetpath):
+        os.unlink(targetpath)
+
+    # workaround: https://peps.python.org/pep-0706/#backporting-forward-compatibility
+    if hasattr(tarfile, 'data_filter'):
+        tar.extract(tarinfo, path=sitedir, filter='tar')
+    else:
+        tar.extract(tarinfo, path=sitedir)
+
+    # The tar filter clears group/other write bits.  Restore the archived
+    # permissions after extraction; symlink modes are irrelevant.
+    if not tarinfo.issym() and not tarinfo.islnk() and safe_mode is not None:
+        try:
+            os.chmod(targetpath, safe_mode)
+        except OSError as e:
+            bail_out(tty_error + ": Cannot restore permissions of %s: %s" % (tarinfo.name, e))
+
+def preflight_backup(tar, sitename, sitedir, linkroot=None, oldroot=None):
+    import tarfile
+
+    seen_member = False
+    try:
+        for tarinfo in tar:
+            if not prepare_backup_member(tarinfo, sitename):
+                continue
+            targetpath = validate_backup_file(tarinfo, sitedir, linkroot, oldroot)
+            if tarinfo.issym():
+                # Materialize symlinks in the otherwise empty preflight
+                # directory.  This makes a following member below an
+                # external symlink fail validation before the live site is
+                # removed, while still allowing the symlink itself.
+                parent = os.path.dirname(targetpath)
+                os.makedirs(parent, exist_ok=True)
+                if os.path.lexists(targetpath):
+                    os.unlink(targetpath)
+                os.symlink(tarinfo.linkname, targetpath)
+            seen_member = True
+    except (tarfile.TarError, EOFError, OSError) as e:
+        bail_out(tty_error + ": Failed to read backup: %s" % e)
+
+    if not seen_member:
+        bail_out(tty_error + ": The backup does not contain any site files.")
+
+
+def extract_backup_archive(tar, sitename, sitedir, linkroot=None, oldroot=None):
+    for tarinfo in tar:
+        if not prepare_backup_member(tarinfo, sitename):
+            continue
+        if opt_verbose:
+            sys.stdout.write("Restoring %s...\n" % tarinfo.name)
+        extract_backup_file(tar, tarinfo, sitedir, linkroot, oldroot)
+
+
 def main_restore(args, options={}):
     import tarfile
     global g_sitename
@@ -4565,7 +4753,7 @@ def main_restore(args, options={}):
 
     try:
         tar = tarfile.open(fileobj=fh, mode=tar_mode)
-    except tarfile.ReadError as e:
+    except (tarfile.ReadError, EOFError, OSError) as e:
         bail_out(tty_error + ": Failed to open the backup: %s" % e)
 
     # Get the first file of the tar archive. Expecting <site>/version symlink
@@ -4582,7 +4770,8 @@ def main_restore(args, options={}):
     else:
         bail_out(tty_error + ": Failed to detect version of backed up site.")
 
-    if not version_exists(version):
+    version_installed = version_exists(version)
+    if not version_installed:
         backup_skel_tarinfo = tar.next()
         if backup_skel_tarinfo.name.find("/version/skel") == -1 and backup_skel_tarinfo.name.find("/.backup_meta/skel") == -1:
             bail_out(tty_error + ": This is an old incomplete backup and its version is not installed.\n"
@@ -4621,7 +4810,7 @@ def main_restore(args, options={}):
 
     if reuse:
         version_hint = ""
-        if not version_exists(version):
+        if not version_installed:
             version_hint = (
                 "Since the version %s used in the backup is not installed, an "
                 "automatic update to version %s will be done. "
@@ -4636,62 +4825,74 @@ def main_restore(args, options={}):
             "Restore!", "Abort"):
             bail_out("Aborted.")
 
+    import tempfile
+
+    # Validate the complete archive before stopping or changing the site.
+    # Preflight also materializes symlinks in an empty temporary directory,
+    # so a file below a symlink pointing outside the site is rejected before
+    # the existing site is removed.
+    preflight_dir = tempfile.mkdtemp(prefix=".restore-check-", dir="/tmp")
+    try:
+        preflight_backup(tar, sitename, preflight_dir, g_sitedir, site_dir(sitename))
+    finally:
+        shutil.rmtree(preflight_dir, ignore_errors=True)
+
+    # Reopen the archive for the extraction pass.
+    tar.close()
+    fh.seek(0)
+    try:
+        tar = tarfile.open(fileobj=fh, mode=tar_mode)
+    except (tarfile.ReadError, EOFError, OSError) as e:
+        bail_out(tty_error + ": Failed to open the backup: %s" % e)
+    tar.next()
+    if not version_installed:
+        tar.next()
+
     if reuse:
         if not site_is_stopped(g_sitename):
             if not options.kill:
                 bail_out(tty_error + ": Cannot restore '%s' while it is running." % (g_sitename))
+            if am_root():
+                os.system('/usr/bin/omd stop %s' % g_sitename)
             else:
-                if am_root():
-                    os.system('/usr/bin/omd stop %s' % g_sitename)
-                else:
-                    os.system('/usr/bin/omd stop')
+                os.system('/usr/bin/omd stop')
+            if not site_is_stopped(g_sitename):
+                bail_out(tty_error + ": Cannot stop '%s' for restore." % g_sitename)
         unmount_tmpfs(g_sitename, kill = options.kill)
 
     sys.stdout.write("Restoring site %s from %s...\n" %
                     (g_sitename, source == '-' and 'stdin' or source))
     sys.stdout.flush()
 
-    if not reuse:
-        uid = options.uid
-        gid = options.gid
-        useradd(g_sitename, uid, gid) # None for uid/gid means: let Linux decide
-    else:
+    created_user = False
+    if reuse:
         sys.stdout.write("Deleting existing site data...")
         # remove site folder (when doing this as user, skip only on errors below the sitefolder itself)
         shutil.rmtree(g_sitedir, onerror=lambda f,p,e: p != g_sitedir and not am_root() and bail_out(tty_error + ": %s" % e[1]))
         ok()
+    else:
+        uid = options.uid
+        gid = options.gid
+        useradd(g_sitename, uid, gid) # None for uid/gid means: let Linux decide
+        created_user = True
 
     if not os.path.exists(g_sitedir):
         os.mkdir(g_sitedir)
 
-    # Now extract all files
-    for tarinfo in tar:
-        # remove leading site name from paths
-        tarinfo.name = '/'.join(tarinfo.name.split('/')[1:])
-        tarinfo.name = re.sub("^version/skel", ".backup_meta/skel", tarinfo.name)
-        tarinfo.name = re.sub("^share/omd/skel.permissions", ".backup_meta/skel.permissions", tarinfo.name)
-        if opt_verbose:
-            sys.stdout.write("Restoring %s...\n" % tarinfo.name)
-        if tarinfo.issym() or tarinfo.islnk():
-            parts = tarinfo.linkname.split('/')
-            if tarinfo.name == 'version' and tarinfo.linkname == sitename+'/version':
-                continue
-            if parts[0] == sitename:
-                parts = parts[1:]
-            tarinfo.linkname = '/'.join(parts)
-
-        # workaround https://bugs.python.org/issue40049
-        if tarinfo.issym():
-            targetpath = os.path.join(g_sitedir, tarinfo.name)
-            if os.path.lexists(targetpath):
-                os.unlink(targetpath)
-
-        # workaround: https://peps.python.org/pep-0706/#backporting-forward-compatibility
-        if hasattr(tarfile, 'data_filter'):
-            tar.extract(tarinfo, path=g_sitedir, filter='tar')
-        else:
-            tar.extract(tarinfo, path=g_sitedir)
-    tar.close()
+    try:
+        extract_backup_archive(tar, sitename, g_sitedir, g_sitedir, site_dir(sitename))
+    except BaseException:
+        # Extraction is no longer staged.  Do not leave a new user/site
+        # behind when the archive fails after the destructive step.
+        if created_user:
+            shutil.rmtree(g_sitedir, ignore_errors=True)
+            try:
+                userdel(g_sitename)
+            except Exception as e:
+                sys.stderr.write("WARNING: cannot remove user %s: %s\n" % (g_sitename, e))
+        raise
+    finally:
+        tar.close()
 
     # give new user all files
     if am_root():
@@ -4715,7 +4916,7 @@ def main_restore(args, options={}):
     if os.path.exists(backup_skel_path):
         from_version = version
         to_version = version
-        if not version_exists(version):
+        if not version_installed:
             to_version = OMD_VERSION
             sys.stdout.write("\nUpdating site %s from %s to version %s...\n" % (g_sitename, from_version, to_version))
 
