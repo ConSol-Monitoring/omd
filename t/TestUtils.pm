@@ -500,6 +500,7 @@ sub remove_test_site {
     # testsite 28669 28609  0 07:49 ?        00:00:00 [systemctl]
     `if [ \$(ps -fu $site | wc -l) -gt 0 ]; then /usr/bin/pkill -2 -U $site >/dev/null 2>&1; sleep 1; fi`;
     `if [ \$(ps -fu $site | wc -l) -gt 0 ]; then /usr/bin/pkill -9 -U $site >/dev/null 2>&1; sleep 1; fi`;
+    `rm -f /omd/sites/$site/tmp/run/*.pid /omd/sites/$site/tmp/run/*/*.pid`; # remove pid files to avoid "removing stale pid file" warning
     my $errlike = is_docker() ? '/(^\s*$|^AH00558: apache2: Could not reliably determine the server\'s fully qualified domain name, using.*$)/' : '/^\s*$/';
     test_command({ cmd => TestUtils::get_omd_bin()." rm $site", stdin => "yes\n", errlike => $errlike  })
         or bail_out("failed to remove test site $site, further tests would see a broken state");;
@@ -1135,7 +1136,6 @@ sub _clean_stderr {
     $text =~ s/\[[^]]+\] \[warn\] _default_ VirtualHost overlap on port 443, the first has precedence//g;
     $text =~ s/\[warn\] module \w+ is already loaded, skipping//g;
     $text =~ s/Syntax OK//g;
-    $text =~ s/^removing stale pid file: [^\n]*\n?//mg;
     $text =~ s/no crontab for \w+//g;
     $text =~ s/mysql\w*: Deprecated program name\. It will be removed in a future release.*//g;
     return $text;
