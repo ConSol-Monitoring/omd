@@ -30,6 +30,7 @@ next:
           - golang builds updated to 1.27.5
           - jemalloc update to 5.3.0
           - node update to 26.13.0
+          - victoriametrics update to 1.158.0
 
 5.80     Oct 23 2026
           - thruk:
