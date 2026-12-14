@@ -120,6 +120,7 @@ TestUtils::test_command({ cmd => "/bin/sh -c \"echo '# test newline in thruk.con
 
 # prepare updates in new skel with changes in current site
 TestUtils::test_command({ cmd => "/bin/sh -c \"echo '# test newline in profile' >> /omd/sites/$site/.profile\""});
+TestUtils::test_command({ cmd => "/bin/sed -i /omd/sites/$site/.profile -e 's/export MAILRC/export  MAILRC/'"});
 TestUtils::test_command({ cmd => "/bin/sed -i /omd/versions/$omd_update/skel/.profile -e 's%MAILRC%TESTRC%g'"});
 
 # prepare mode changes
