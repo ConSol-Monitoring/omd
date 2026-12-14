@@ -162,7 +162,7 @@ MODULES = \
           XML-NamespaceSupport-1.12.tar.gz \
           XML-SAX-Base-1.09.tar.gz \
           YAML-1.31.tar.gz \
-          YAML-Tiny-1.70.tar.gz \
+          YAML-Tiny-1.78.tar.gz \
           base-2.23.tar.gz \
           constant-1.33.tar.gz \
           libnet-3.17.tar.gz \
@@ -173,7 +173,7 @@ MODULES = \
           Attribute-Handlers-0.99.tar.gz \
           Bit-Vector-7.4.tar.gz \
           CPAN-Meta-2.150010.tar.gz \
-          CPAN-Meta-YAML-0.018.tar.gz \
+          CPAN-Meta-YAML-0.022.tar.gz \
           Devel-CheckLib-1.13.tar.gz \
           DBD-mysql-4.052.tar.gz \
           Date-Calc-6.4.tar.gz \
@@ -239,7 +239,7 @@ MODULES = \
           Params-Validate-1.29.tar.gz \
           B-Hooks-EndOfScope-0.21.tar.gz \
           Gearman-2.004.015.tar.gz \
-          XML-Parser-2.56.tar.gz \
+          XML-Parser-2.61.tar.gz \
           XML-Twig-3.54.tar.gz \
           List-SomeUtils-0.56.tar.gz \
           Log-Dispatch-2.44.tar.gz \
