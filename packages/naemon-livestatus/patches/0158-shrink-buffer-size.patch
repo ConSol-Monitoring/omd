@@ -1,0 +1,102 @@
+From c512ec47a8703e12c4124d9ddcabe1021d21ce42 Mon Sep 17 00:00:00 2001
+From: Ahmet Oeztuerk <Ahmet.Oeztuerk@consol.de>
+Date: Wed, 9 Dec 2026 16:55:32 +0100
+Subject: [PATCH 1/2] Shrink the output buffer back to the initial size on
+ reset()
+
+OutputBuffer grows on demand (needSpace doubles _max_size) to hold a
+query response, and reset() - which runs after every flushed response -
+only rewinds _writepos, never shrinking the allocation. The buffer is
+created once per client connection and reused across every query on that
+keepalive connection, so one wide response pins its peak allocation for
+the life of the connection.
+
+Define OUTPUT_BUFFER_SHRINK_SIZE (16x the initial size) and, in reset(),
+realloc the buffer back to INITIAL_OUTPUT_BUFFER_SIZE once it has grown
+beyond that threshold, re-pointing _writepos after the realloc since the
+buffer may move. A keepalive connection no longer retains its peak
+between queries; small and medium buffers are never realloc'd.
+---
+ src/OutputBuffer.cc | 8 ++++++++
+ src/OutputBuffer.h  | 3 +++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/src/OutputBuffer.cc b/src/OutputBuffer.cc
+index dce00cd..ec605ec 100644
+--- a/src/OutputBuffer.cc
++++ b/src/OutputBuffer.cc
+@@ -37,6 +37,14 @@ void OutputBuffer::reset()
+     _response_code = RESPONSE_CODE_OK;
+     _do_keepalive = false;
+     _error_message = "";
++    // return a buffer that grew well beyond the initial size, so a keepalive
++    // connection does not retain its peak allocation between queries
++    if (_max_size > OUTPUT_BUFFER_SHRINK_SIZE) {
++        _max_size = INITIAL_OUTPUT_BUFFER_SIZE;
++        _buffer = (char *)realloc(_buffer, _max_size);
++        _end = _buffer + _max_size;
++        _writepos = _buffer;
++    }
+ }
+ 
+ // addChar(), addString() and addBuffer() are inline in OutputBuffer.h so callers in other translation units can inline them.
+diff --git a/src/OutputBuffer.h b/src/OutputBuffer.h
+index b99f762..b7d41a5 100644
+--- a/src/OutputBuffer.h
++++ b/src/OutputBuffer.h
+@@ -12,6 +12,9 @@
+ using namespace std;
+ 
+ #define INITIAL_OUTPUT_BUFFER_SIZE 1024
++// a buffer that has grown beyond this is shrunk back to INITIAL_OUTPUT_BUFFER_SIZE
++// on reset(), so a keepalive connection does not retain its peak allocation
++#define OUTPUT_BUFFER_SHRINK_SIZE (16 * INITIAL_OUTPUT_BUFFER_SIZE)
+ 
+ #define RESPONSE_CODE_OK                 200
+ #define RESPONSE_CODE_INVALID_HEADER     400
+
+From a35abeb8490a4af73de55e1e2225bb2db346b9ba Mon Sep 17 00:00:00 2001
+From: Ahmet Oeztuerk <Ahmet.Oeztuerk@consol.de>
+Date: Thu, 10 Dec 2026 11:02:16 +0100
+Subject: [PATCH 2/2] adjust INITIAL_OUTPUT_BUFFER_SIZE to 1 MB , and
+ OUTPUT_BUFFER_SHRINK_SIZE to 16 MB
+
+shrinks puts the size back to OUTPUT_BUFFER_SHRINK_SIZE now.
+---
+ src/OutputBuffer.cc | 6 +++---
+ src/OutputBuffer.h  | 4 +---
+ 2 files changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/src/OutputBuffer.cc b/src/OutputBuffer.cc
+index ec605ec..11e5e45 100644
+--- a/src/OutputBuffer.cc
++++ b/src/OutputBuffer.cc
+@@ -37,10 +37,10 @@ void OutputBuffer::reset()
+     _response_code = RESPONSE_CODE_OK;
+     _do_keepalive = false;
+     _error_message = "";
+-    // return a buffer that grew well beyond the initial size, so a keepalive
+-    // connection does not retain its peak allocation between queries
++    // for a buffer that grew well beyond the initial size, resize it.
++    // keepalive connection will not retain its peak allocation between queries.
+     if (_max_size > OUTPUT_BUFFER_SHRINK_SIZE) {
+-        _max_size = INITIAL_OUTPUT_BUFFER_SIZE;
++        _max_size = OUTPUT_BUFFER_SHRINK_SIZE;
+         _buffer = (char *)realloc(_buffer, _max_size);
+         _end = _buffer + _max_size;
+         _writepos = _buffer;
+diff --git a/src/OutputBuffer.h b/src/OutputBuffer.h
+index b7d41a5..6b91651 100644
+--- a/src/OutputBuffer.h
++++ b/src/OutputBuffer.h
+@@ -11,9 +11,7 @@
+ #include <string.h>
+ using namespace std;
+ 
+-#define INITIAL_OUTPUT_BUFFER_SIZE 1024
+-// a buffer that has grown beyond this is shrunk back to INITIAL_OUTPUT_BUFFER_SIZE
+-// on reset(), so a keepalive connection does not retain its peak allocation
++#define INITIAL_OUTPUT_BUFFER_SIZE (1024*1024)
+ #define OUTPUT_BUFFER_SHRINK_SIZE (16 * INITIAL_OUTPUT_BUFFER_SIZE)
+ 
+ #define RESPONSE_CODE_OK                 200
