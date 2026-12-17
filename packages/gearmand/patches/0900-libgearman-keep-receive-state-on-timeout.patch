@@ -1,84 +1,53 @@
-From 9bce3336afad859d8d9d6db403a9e94204e124b4 Mon Sep 17 00:00:00 2001
-From: Sven Nierlein <Sven.Nierlein@consol.de>
-Date: Thu, 17 Dec 2026 15:16:43 +0100
-Subject: [PATCH] libgearman: keep receive state across a grab-job timeout
+From ce6507f0628005ed688ff12f0e4870276cdc3e3b Mon Sep 17 00:00:00 2001
+From: Alexei Pastuchov <info@maximka.de>
+Date: Wed, 21 Oct 2026 17:30:19 +0200
+Subject: [PATCH] Close worker connection when the GRAB_JOB reply times out
 
-A worker that waits on a sent GRAB_JOB and then hits its own timeout
-drops its connection receive state and the in-flight job slot. The next
-gearman_worker_work() re-sends GRAB_JOB while the server's response to
-the *first* request is still on the wire. libgearman then reads that
-stale NO_JOB as a fresh "a job may be ready" signal, PRE_SLEEPs, and the
-server keeps answering NO_JOB for requests nobody is waiting on. The
-worker spins GRAB_JOB/PRE_SLEEP back-to-back with no effective pause.
+With gearman_worker_set_timeout() set, a stall that keeps TCP open
+(network outage, paused or overloaded gearmand) makes the GRAB_JOB
+reply time out. The worker freed the job but kept the connection, so
+the request stayed unanswered. After N timeouts the server owed N
+NO_JOB replies, every later read consumed a stale one, and the next
+poll() woke up immediately on the reply that was still pending. The
+worker then spun on GRAB_JOB_ALL/NO_JOB/PRE_SLEEP inside
+gearman_worker_work() and never returned to the caller, burning CPU
+on both the worker and gearmand.
 
-In production a single transient overload (server slow to reply by more
-than the 250ms worker timeout that mod_gearman sets) put the mod_gearman
-result worker into exactly this loop. Once entered it is self-sustaining:
-each response wakes the next request, so the high load is no longer
-needed. One result thread burned ~100% CPU with the kernel nftables path
-dominating the profile, while the check_results queue stayed empty.
+Close the connection on GEARMAN_TIMEOUT in GRAB_JOB_RECV. The next
+call reconnects and re-registers the functions, so no stale reply
+can be read as the answer to a new GRAB_JOB.
 
-Root cause: a timeout is not a permanent failure. The request already
-went out and its response can still arrive, so the receive state (and any
-partially parsed packet) must be preserved across GEARMAN_TIMEOUT, exactly
-like the existing GEARMAN_IO_WAIT resume path. Only true errors (lost
-connection, malformed data) may reset it.
+Reproduced on master by stopping gearmand with SIGSTOP for longer
+than the worker timeout and resuming it: unpatched, the worker never
+returned from gearman_worker_work() and both processes kept spinning;
+patched, CPU stayed at zero, work() returned GEARMAN_TIMEOUT on
+schedule and jobs were processed after the reconnect.
 
- - libgearman/worker.cc: treat GEARMAN_TIMEOUT in the GRAB_JOB receive
-   state the same as GEARMAN_IO_WAIT (keep state, keep the job slot).
- - libgearman/connection.cc: do not reset recv_state on GEARMAN_TIMEOUT,
-   so a partially received response is continued instead of discarded.
+Refs #232
 
-Verification (local, no Naemon required): a mock gearmand holds the
-response to the 4th GRAB_JOB for 600ms (past the 250ms timeout) with no
-jobs ever queued. Before the patch the worker spins at ~2700-21500
-GRAB_JOB/s afterwards; after the patch it settles at ~4/s (one per
-timeout) and stays idle. A separate functional check confirms the patched
-library still executes a real JOB_ASSIGN and echoes the workload back
-intact.
-
-Upstream 2.2.0 still contains the same code in worker.cc and is NOT
-affected by this in the direction of being fixed (it reproduces the loop
-at the same rate), so this cannot be replaced by a version bump.
-
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Alexei Pastuchov <info@maximka.de>
 ---
- libgearman/connection.cc | 4 +++-
- libgearman/worker.cc     | 7 ++++++-
- 2 files changed, 9 insertions(+), 2 deletions(-)
+ libgearman/worker.cc | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
 
-diff --git a/libgearman/connection.cc b/libgearman/connection.cc
-index 18e3f00..a4f3800 100644
---- a/libgearman/connection.cc
-+++ b/libgearman/connection.cc
-@@ -1033,7 +1033,9 @@ gearman_packet_st *gearman_connection_st::receiving(gearman_packet_st& packet_ar
-       size_t recv_size= recv_socket(recv_buffer +recv_buffer_size, GEARMAN_RECV_BUFFER_SIZE -recv_buffer_size, ret);
-       if (gearman_failed(ret))
-       {
--        if (ret != GEARMAN_IO_WAIT) {
-+        // A timeout is not a permanent failure: the response to a sent
-+        // request can still arrive, so keep any partial receive state.
-+        if (ret != GEARMAN_IO_WAIT and ret != GEARMAN_TIMEOUT) {
-           recv_state= GEARMAN_CON_RECV_UNIVERSAL_NONE;
-         }
-         return NULL;
 diff --git a/libgearman/worker.cc b/libgearman/worker.cc
-index 21019b6..a6c5076 100644
+index b3c08345c..0da8a4576 100644
 --- a/libgearman/worker.cc
 +++ b/libgearman/worker.cc
-@@ -835,8 +835,13 @@ gearman_job_st *gearman_worker_grab_job(gearman_worker_st *worker_shell,
- 
-                 if (gearman_failed(*ret_ptr))
-                 {
--                  if (*ret_ptr == GEARMAN_IO_WAIT)
-+                  if (*ret_ptr == GEARMAN_IO_WAIT or
-+                      *ret_ptr == GEARMAN_TIMEOUT)
+@@ -865,7 +865,14 @@ gearman_job_st *gearman_worker_grab_job(gearman_worker_st *worker_shell,
                    {
-+                    // Keep the receive state: the job request was already
-+                    // sent, its response can still arrive. Dropping the state
-+                    // would discard the response on the next grab attempt and
-+                    // can produce a busy loop of GRAB_JOB/PRE_SLEEP packets.
-                     worker->state= GEARMAN_WORKER_STATE_GRAB_JOB_RECV;
-                   }
-                   else
--- 
-2.30.0
+                     worker->job(NULL);
+ 
+-                    if (*ret_ptr == GEARMAN_LOST_CONNECTION)
++                    if (*ret_ptr == GEARMAN_TIMEOUT)
++                    {
++                      /* The GRAB_JOB is still unanswered. Its reply would be
++                         read as the answer to the next GRAB_JOB, so drop the
++                         connection; the next call reconnects and re-registers. */
++                      worker->con->close_socket();
++                    }
++                    else if (*ret_ptr == GEARMAN_LOST_CONNECTION)
+                     {
+                       break;
+                     }
