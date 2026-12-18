@@ -11,6 +11,7 @@ SUID_PLUGINS="check_icmp;cap_net_raw+ep check_dhcp;cap_net_bind_service+ep"
 PROGRAM_PATH="$OMD_ROOT/bin"
 APACHE_OMD_CONF="/etc/apache2/conf.d/zzz_omd.conf"
 SYSCTL_OMD_CONF="/etc/sysctl.d/01-omd.conf"
+NEEDRESTART_OMD_CONF="/etc/needrestart/conf.d/zz_omd.conf"
 
 # Source debconf library.
 . /usr/share/debconf/confmodule
@@ -174,6 +175,14 @@ case "$1" in
         cp -fp /omd/versions/default/share/omd/omd.service /usr/lib/systemd/system/omd.service
         systemctl daemon-reload || :
         systemctl enable omd.service || :
+    fi
+
+    # omd.service is a oneshot unit whose ExecStopPost stops all sites of all
+    # versions. needrestart must therefore never restart it automatically
+    # after package updates, so defer its restarts to an admin who runs
+    # "omd restart" deliberately.
+    if [ -d /etc/needrestart/conf.d ]; then
+        printf '%s\n' '$nrconf{override_rc}->{qr(^omd\.service$)} = 0;' > "$NEEDRESTART_OMD_CONF"
     fi
 
     # extend mariadb apparmor rules so a user daemon can be started

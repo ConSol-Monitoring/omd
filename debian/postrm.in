@@ -20,6 +20,7 @@ set -e
 
 APACHE_OMD_CONF="/etc/apache2/conf.d/zzz_omd.conf"
 SYSCTL_OMD_CONF="/etc/sysctl.d/01-omd.conf"
+NEEDRESTART_OMD_CONF="/etc/needrestart/conf.d/zz_omd.conf"
 OMD_ROOT="/omd/versions/###OMD_VERSION###"
 
 case "$1" in
@@ -51,6 +52,7 @@ case "$1" in
             ! test -x /usr/sbin/a2disconf || a2disconf zzz_omd || /bin/true
             rm -f "$APACHE_OMD_CONF"
             rm -f "$SYSCTL_OMD_CONF"
+            rm -f "$NEEDRESTART_OMD_CONF"
             ls -1 /etc/apache2/sites-available/*default*.conf 2>/dev/null | \
               while read file; do
                 if grep /omd/apache/ $file >/dev/null 2>&1; then
