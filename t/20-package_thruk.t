@@ -13,7 +13,7 @@ BEGIN {
     use lib "$FindBin::Bin/lib/lib/perl5";
 }
 
-plan( tests => 1087 );
+plan( tests => 1092 );
 
 ##################################################
 # create our test site
@@ -55,7 +55,7 @@ my $reports = [
         'name'                  => 'Host',
         'template'              => 'sla_host.tt',
         'params.sla'            => 95,
-        'params.timeperiod'     => 'last12months',
+        'params.timeperiod'     => 'last24hours',
         'params.host'           => $host,
         'params.breakdown'      => 'months',
         'params.unavailable'    => [ 'down', 'unreachable' ],
@@ -236,9 +236,13 @@ for my $core (qw/naemon/) {
     unlink("/omd/sites/$site/var/thruk/obj_retention.dat");
 
     TestUtils::test_command({ cmd => "/bin/su - $site -c './bin/thruk -A omdadmin \"cmd.cgi?cmd_typ=7&cmd_mod=2&host=omd-$site&service=Dummy+Service&start_time=now&force_check=on\" --local'", like => '/command request was successfully submitted/', errlike => '/cmd: COMMAND/' });
+    # force a host check, so the host has perfdata for the pnp host graph
+    TestUtils::test_command({ cmd => "/bin/su - $site -c './bin/thruk -A omdadmin \"cmd.cgi?cmd_typ=96&cmd_mod=2&host=omd-$site&start_time=now&force_check=on\" --local'", like => '/command request was successfully submitted/', errlike => '/cmd: COMMAND/' });
     TestUtils::test_command({ cmd => "/bin/su - $site -c 'thruk r \"/csv/services?columns=has_been_checked&has_been_checked=1&host_name=omd-$site&description=Dummy Service\"'", like => '/^1$/smx', waitfor => '^1$' });
     TestUtils::test_command({ cmd => "/bin/su - $site -c './etc/init.d/rrdcached flush'", like => '/flush.*OK/' });
-    TestUtils::wait_for_file("/omd/sites/$site/var/pnp4nagios/perfdata/omd-$site/Dummy_Service_omd-dummy.rrd", 240) or TestUtils::bail_out("No need to test Thruk without working pnp");;
+    TestUtils::wait_for_file("/omd/sites/$site/var/pnp4nagios/perfdata/omd-$site/Dummy_Service_omd-dummy.rrd", 240) or TestUtils::bail_out("No need to test Thruk without working pnp");
+    # the host report embeds a host pnp graph, wait for host perfdata too
+    TestUtils::wait_for_file("/omd/sites/$site/var/pnp4nagios/perfdata/omd-$site/_HOST__omd-dummy.rrd", 240) or TestUtils::bail_out("No need to test Thruk without working pnp host data");
 
     for my $test (@{$tests}) {
         TestUtils::test_command($test);
