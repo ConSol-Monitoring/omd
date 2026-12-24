@@ -132,7 +132,7 @@ a:hover {
 [% TRY; graphimg = PERL %]
 my $end   = time();
 my $start = $end-86400;
-print `~/bin/thruk --local -a graph --host='[% HOSTNAME %]' --service='[% SERVICEDESC %]' --width=900 --height=200 --start=$start --end=$end --format=base64`;
+print `/usr/bin/env thruk graph --if-exists --host='[% HOSTNAME %]' --service='[% SERVICEDESC %]' --width=900 --height=200 --start=$start --end=$end --format=base64`;
 [% END %]
 [% CATCH %]
   <tr>
