@@ -5,7 +5,7 @@ next:
             - add --color option and support for OMD_COLOR/NO_COLOR env variables
           - thruk:
             - update to 3.34
-            - lmd update to 2.9.3
+            - lmd update to 2.9.4
           - naemon:
             - core update to 1.6.0
             - livestatus update to 1.6.0
