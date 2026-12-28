@@ -50,7 +50,7 @@ next:
             - omdnotificationforwarder update to 4.6.1
           - gearman:
             - mod-gearman update to 5.2.6
-            - mod-gearman-worker-go update to 1.7.3
+            - mod-gearman-worker-go update to 1.7.4
           - grafana:
             - update to 13.2.4
             - pnp-datasource update to 2.3.1
