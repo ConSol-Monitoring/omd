@@ -1,0 +1,174 @@
+From 9a7989c0b605f42792e5ffb74bea849fd63c416d Mon Sep 17 00:00:00 2001
+From: Sven Nierlein <Sven.Nierlein@consol.de>
+Date: Wed, 2 Dec 2026 13:37:26 +0100
+Subject: [PATCH] add log_notification_r() for the notification log line
+
+The "HOST|SERVICE NOTIFICATION: ..." program log line was built and
+logged in four places (contact and global handler, for hosts and
+services).
+
+Move it into log_notification_r() so the format lives in one place and
+NEB modules that take over notification handling, such as mod_gearman,
+can log the same line instead of reimplementing it.
+
+No functional change intended.
+---
+ src/naemon/notifications.c | 76 ++++++++++++++------------------------
+ src/naemon/notifications.h |  1 +
+ 2 files changed, 29 insertions(+), 48 deletions(-)
+
+diff --git a/src/naemon/notifications.c b/src/naemon/notifications.c
+index 931277c..3c6b38b 100644
+--- a/src/naemon/notifications.c
++++ b/src/naemon/notifications.c
+@@ -128,6 +128,30 @@ void clear_notification_macros_r(nagios_macros *mac)
+ 	nm_free(mac->x[MACRO_NOTIFICATIONRECIPIENTS]);
+ }
+ 
++/* svc == NULL means a host notification; contact_name is a contact name or "GLOBAL" */
++void log_notification_r(nagios_macros *mac, const char *contact_name, host *hst, service *svc, int type, const char *command_name)
++{
++	char *line = NULL;
++	char *processed = NULL;
++
++	if (svc != NULL) {
++		if (type != NOTIFICATION_NORMAL)
++			nm_asprintf(&line, "SERVICE NOTIFICATION: %s;%s;%s;%s ($SERVICESTATE$);%s;$SERVICEOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", contact_name, svc->host_name, svc->description, notification_reason_name(type), command_name);
++		else
++			nm_asprintf(&line, "SERVICE NOTIFICATION: %s;%s;%s;$SERVICESTATE$;%s;$SERVICEOUTPUT$\n", contact_name, svc->host_name, svc->description, command_name);
++	} else {
++		if (type != NOTIFICATION_NORMAL)
++			nm_asprintf(&line, "HOST NOTIFICATION: %s;%s;%s ($HOSTSTATE$);%s;$HOSTOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", contact_name, hst->name, notification_reason_name(type), command_name);
++		else
++			nm_asprintf(&line, "HOST NOTIFICATION: %s;%s;$HOSTSTATE$;%s;$HOSTOUTPUT$\n", contact_name, hst->name, command_name);
++	}
++	process_macros_r(mac, line, &processed, 0);
++	nm_log(svc != NULL ? NSLOG_SERVICE_NOTIFICATION : NSLOG_HOST_NOTIFICATION, "%s", processed);
++
++	nm_free(line);
++	nm_free(processed);
++}
++
+ const char *notification_reason_name(enum NotificationReason reason)
+ {
+ 	switch (reason) {
+@@ -952,8 +976,6 @@ int notify_contact_of_service(nagios_macros *mac, contact *cntct, service *svc,
+ 	char *command_name_ptr = NULL;
+ 	char *raw_command = NULL;
+ 	char *processed_command = NULL;
+-	char *temp_buffer = NULL;
+-	char *processed_buffer = NULL;
+ 	struct timeval start_time, end_time;
+ 	struct timeval method_start_time, method_end_time;
+ 	int macro_options = STRIP_ILLEGAL_MACRO_CHARS;
+@@ -1009,16 +1031,7 @@ int notify_contact_of_service(nagios_macros *mac, contact *cntct, service *svc,
+ 
+ 		/* log the notification to program log file */
+ 		if (log_notifications == TRUE) {
+-			if (type != NOTIFICATION_NORMAL) {
+-				nm_asprintf(&temp_buffer, "SERVICE NOTIFICATION: %s;%s;%s;%s ($SERVICESTATE$);%s;$SERVICEOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", cntct->name, svc->host_name, svc->description, notification_reason_name(type), command_name_ptr);
+-			} else {
+-				nm_asprintf(&temp_buffer, "SERVICE NOTIFICATION: %s;%s;%s;$SERVICESTATE$;%s;$SERVICEOUTPUT$\n", cntct->name, svc->host_name, svc->description, command_name_ptr);
+-			}
+-			process_macros_r(mac, temp_buffer, &processed_buffer, 0);
+-			nm_log(NSLOG_SERVICE_NOTIFICATION, "%s", processed_buffer);
+-
+-			nm_free(temp_buffer);
+-			nm_free(processed_buffer);
++			log_notification_r(mac, cntct->name, svc->host_ptr, svc, type, command_name_ptr);
+ 		}
+ 
+ 		/* run the notification command */
+@@ -1730,8 +1743,6 @@ int notify_contact_of_host(nagios_macros *mac, contact *cntct, host *hst, int ty
+ 	commandsmember *temp_commandsmember = NULL;
+ 	char *command_name = NULL;
+ 	char *command_name_ptr = NULL;
+-	char *temp_buffer = NULL;
+-	char *processed_buffer = NULL;
+ 	char *raw_command = NULL;
+ 	char *processed_command = NULL;
+ 	struct timeval start_time;
+@@ -1791,16 +1802,7 @@ int notify_contact_of_host(nagios_macros *mac, contact *cntct, host *hst, int ty
+ 
+ 		/* log the notification to program log file */
+ 		if (log_notifications == TRUE) {
+-			if (type != NOTIFICATION_NORMAL) {
+-				nm_asprintf(&temp_buffer, "HOST NOTIFICATION: %s;%s;%s ($HOSTSTATE$);%s;$HOSTOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", cntct->name, hst->name, notification_reason_name(type), command_name_ptr);
+-			} else {
+-				nm_asprintf(&temp_buffer, "HOST NOTIFICATION: %s;%s;$HOSTSTATE$;%s;$HOSTOUTPUT$\n", cntct->name, hst->name, command_name_ptr);
+-			}
+-			process_macros_r(mac, temp_buffer, &processed_buffer, 0);
+-			nm_log(NSLOG_HOST_NOTIFICATION, "%s", processed_buffer);
+-
+-			nm_free(temp_buffer);
+-			nm_free(processed_buffer);
++			log_notification_r(mac, cntct->name, hst, NULL, type, command_name_ptr);
+ 		}
+ 
+ 		/* run the notification command */
+@@ -2196,8 +2198,6 @@ int run_global_service_notification_handler(nagios_macros *mac, service *svc, in
+ 	char *command_name_ptr = NULL;
+ 	char *raw_command = NULL;
+ 	char *processed_command = NULL;
+-	char *temp_buffer = NULL;
+-	char *processed_buffer = NULL;
+ 	struct timeval start_time, end_time;
+ 	int macro_options = STRIP_ILLEGAL_MACRO_CHARS;
+ 	int neb_result;
+@@ -2247,16 +2247,7 @@ int run_global_service_notification_handler(nagios_macros *mac, service *svc, in
+ 
+ 	/* log the notification to program log file */
+ 	if (log_global_notifications == TRUE) {
+-		if (type != NOTIFICATION_NORMAL) {
+-			nm_asprintf(&temp_buffer, "SERVICE NOTIFICATION: %s;%s;%s;%s ($SERVICESTATE$);%s;$SERVICEOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", "GLOBAL", svc->host_name, svc->description, notification_reason_name(type), command_name_ptr);
+-		} else {
+-			nm_asprintf(&temp_buffer, "SERVICE NOTIFICATION: %s;%s;%s;$SERVICESTATE$;%s;$SERVICEOUTPUT$\n", "GLOBAL", svc->host_name, svc->description, command_name_ptr);
+-		}
+-		process_macros_r(mac, temp_buffer, &processed_buffer, 0);
+-		nm_log(NSLOG_SERVICE_NOTIFICATION, "%s", processed_buffer);
+-
+-		nm_free(temp_buffer);
+-		nm_free(processed_buffer);
++		log_notification_r(mac, "GLOBAL", svc->host_ptr, svc, type, command_name_ptr);
+ 	}
+ 
+ 	/* run the notification command */
+@@ -2285,8 +2276,6 @@ int run_global_service_notification_handler(nagios_macros *mac, service *svc, in
+ int run_global_host_notification_handler(nagios_macros *mac, host *hst, int type, char *not_author, char *not_data, int options, int escalated) {
+ 	char *command_name = NULL;
+ 	char *command_name_ptr = NULL;
+-	char *temp_buffer = NULL;
+-	char *processed_buffer = NULL;
+ 	char *raw_command = NULL;
+ 	char *processed_command = NULL;
+ 	struct timeval start_time;
+@@ -2339,16 +2328,7 @@ int run_global_host_notification_handler(nagios_macros *mac, host *hst, int type
+ 
+ 	/* log the notification to program log file */
+ 	if (log_global_notifications == TRUE) {
+-		if (type != NOTIFICATION_NORMAL) {
+-			nm_asprintf(&temp_buffer, "HOST NOTIFICATION: %s;%s;%s ($HOSTSTATE$);%s;$HOSTOUTPUT$;$NOTIFICATIONAUTHOR$;$NOTIFICATIONCOMMENT$\n", "GLOBAL", hst->name, notification_reason_name(type), command_name_ptr);
+-		} else {
+-			nm_asprintf(&temp_buffer, "HOST NOTIFICATION: %s;%s;$HOSTSTATE$;%s;$HOSTOUTPUT$\n", "GLOBAL", hst->name, command_name_ptr);
+-		}
+-		process_macros_r(mac, temp_buffer, &processed_buffer, 0);
+-		nm_log(NSLOG_HOST_NOTIFICATION, "%s", processed_buffer);
+-
+-		nm_free(temp_buffer);
+-		nm_free(processed_buffer);
++		log_notification_r(mac, "GLOBAL", hst, NULL, type, command_name_ptr);
+ 	}
+ 
+ 	/* run the notification command */
+diff --git a/src/naemon/notifications.h b/src/naemon/notifications.h
+index f6b5dc1..563eb58 100644
+--- a/src/naemon/notifications.h
++++ b/src/naemon/notifications.h
+@@ -86,6 +86,7 @@ typedef struct notify_list {
+ const char *notification_reason_name(enum NotificationReason reason_type);
+ void grab_notification_macros_r(nagios_macros *mac, host *hst, service *svc, int type, const char *author, const char *data);
+ void clear_notification_macros_r(nagios_macros *mac);
++void log_notification_r(nagios_macros *mac, const char *contact_name, host *hst, service *svc, int type, const char *command_name);
+ int check_service_notification_viability(service *, int, int);			/* checks viability of notifying all contacts about a service */
+ int is_valid_escalation_for_service_notification(service *, serviceescalation *, int);	/* checks if an escalation entry is valid for a particular service notification */
+ int should_service_notification_be_escalated(service *);			/* checks if a service notification should be escalated */

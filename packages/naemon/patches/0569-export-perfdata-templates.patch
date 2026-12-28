@@ -1,0 +1,52 @@
+From 5dbb14ba803229e13ebb9590907c888d74f9197f Mon Sep 17 00:00:00 2001
+From: Sven Nierlein <Sven.Nierlein@consol.de>
+Date: Wed, 2 Dec 2026 14:41:01 +0100
+Subject: [PATCH] export xpddefault_preprocess_file_templates()
+
+The function that turns \t, \r and \n in perfdata templates into the
+real characters was static. NEB modules that process their own perfdata
+templates, such as mod_gearman, had to keep a copy of it.
+
+Declare it in perfdata.h so modules can call the core implementation.
+No functional change.
+---
+ src/naemon/perfdata.c | 3 +--
+ src/naemon/perfdata.h | 1 +
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/naemon/perfdata.c b/src/naemon/perfdata.c
+index 788d6d7b..b433e3bc 100644
+--- a/src/naemon/perfdata.c
++++ b/src/naemon/perfdata.c
+@@ -48,7 +48,6 @@ static int flush_perfdata(nm_bufferqueue *bq, int fd, const char *filename);
+ static int xpddefault_update_service_performance_data_file(nagios_macros *mac, service *);
+ static int xpddefault_update_host_performance_data_file(nagios_macros *mac, host *);
+ 
+-static int xpddefault_preprocess_file_templates(char *);
+ 
+ static int xpddefault_open_perfdata_file(char *perfdata_file, int is_pipe, int append);
+ 
+@@ -429,7 +428,7 @@ static int flush_perfdata(nm_bufferqueue *bq, int fd, const char *filename)
+ 
+ }
+ /* processes delimiter characters in templates */
+-static int xpddefault_preprocess_file_templates(char *template)
++int xpddefault_preprocess_file_templates(char *template)
+ {
+ 	char *tempbuf;
+ 	unsigned int x, y;
+diff --git a/src/naemon/perfdata.h b/src/naemon/perfdata.h
+index 24dab461..8a08a2bf 100644
+--- a/src/naemon/perfdata.h
++++ b/src/naemon/perfdata.h
+@@ -33,6 +33,7 @@ int cleanup_performance_data(void);               /* cleans up performance data
+ 
+ int update_host_performance_data(host *);         /* updates host performance data */
+ int update_service_performance_data(service *);   /* updates service performance data */
++int xpddefault_preprocess_file_templates(char *);  /* turns \t, \r and \n in a template into the real characters */
+ 
+ NAGIOS_END_DECL
+ #endif
+-- 
+2.47.3
+
