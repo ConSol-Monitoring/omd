@@ -24,7 +24,7 @@ LIBXML = Path-Tiny-0.150.tar.gz \
          Alien-Build-Plugin-Download-GitLab-0.01.tar.gz \
          Alien-Libxml2-0.20.tar.gz \
          XML-LibXML-2.0213.tar.gz
-CRYPTX = CryptX-0.091.tar.gz
+CRYPTX = CryptX-0.093.tar.gz
 ifeq ($(DISTRO_CODE),el7)
 CRYPTX = CryptX-0.087.tar.gz
 LIBXML = XML-LibXML-2.0134.tar.gz
@@ -59,7 +59,7 @@ MODULES = \
           Class-Accessor-0.51.tar.gz \
           Class-Inspector-1.32.tar.gz \
           Class-Singleton-1.5.tar.gz \
-          Clone-0.39.tar.gz \
+          Clone-0.53.tar.gz \
           Compress-Raw-Bzip2-2.101.tar.gz \
           Compress-Raw-Zlib-2.222.tar.gz \
           Config-General-2.63.tar.gz \
@@ -96,7 +96,7 @@ MODULES = \
           ExtUtils-Manifest-1.70.tar.gz \
           FCGI-0.82.tar.gz \
           File-Copy-Recursive-0.40.tar.gz \
-          File-Path-2.15.tar.gz \
+          File-Path-2.24.tar.gz \
           File-Remove-1.57.tar.gz \
           File-Slurp-9999.27.tar.gz \
           File-Which-1.27.tar.gz \
@@ -120,7 +120,7 @@ MODULES = \
           Math-Calc-Units-1.07.tar.gz \
           Math-Complex-1.59.tar.gz \
           Module-Find-0.13.tar.gz \
-          Module-Load-0.32.tar.gz \
+          Module-Load-0.40.tar.gz \
           Mozilla-CA-20261204.tar.gz \
           OLE-Storage_Lite-0.19.tar.gz \
           Package-Stash-XS-0.28.tar.gz \
@@ -223,7 +223,7 @@ MODULES = \
           Dist-CheckConflicts-0.11.tar.gz \
           Text-Unidecode-1.30.tar.gz \
           Email-MIME-1.954.tar.gz \
-          Error-0.17025.tar.gz \
+          Error-0.17032.tar.gz \
           Excel-Template-0.34.tar.gz \
           File-BOM-0.14.tar.gz \
           File-SearchPath-0.07.tar.gz \
